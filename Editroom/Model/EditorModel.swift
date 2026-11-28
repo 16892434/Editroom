@@ -1017,7 +1017,18 @@ final class EditorModel: ObservableObject {
 
     // MARK: Transport
 
+    /// When the viewer last drew (its display link, every screen refresh while the window is on screen).
+    private var lastTick = 0.0
+    /// Space was pressed while the viewer wasn't drawing (the window just opening, say): the clock starts with
+    /// its next tick, so the picture and playhead start with it rather than jumping to catch up.
+    private var startOnTick = false
+
     func tick() {
+        lastTick = CACurrentMediaTime()
+        if startOnTick {
+            startOnTick = false
+            if isPlaying { engine.play() }
+        }
         if isPlaying {
             // Looping: the engine starts over on its own, with no pause, once it's ready to.
             engine.loopSpan = loop && project.duration > 0 ? loopSpan : nil
@@ -1194,12 +1205,20 @@ final class EditorModel: ObservableObject {
         }
         // Looping: the start is made ready to follow the end right away.
         engine.loopSpan = loop ? span : nil
-        engine.play()
+        // The window is on screen but the viewer hasn't drawn for a moment (it's only just starting): playing starts
+        // on its next frame instead of now. Hidden behind another app, it plays at once, as before.
+        let onScreen = NSApp.windows.contains { $0.identifier?.rawValue.hasPrefix("main") == true && $0.occlusionState.contains(.visible) }
+        if onScreen, CACurrentMediaTime() - lastTick > 0.1 {
+            startOnTick = true
+        } else {
+            engine.play()
+        }
         isPlaying = true
     }
 
     func pause() {
         guard isPlaying else { return }
+        startOnTick = false
         engine.pause()
         engine.loopSpan = nil
         isPlaying = false
