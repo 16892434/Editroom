@@ -3,16 +3,19 @@
   <channel>
     <title>Editroom</title>
     <item>
-      <title>Version 1.1.2</title>
-      <pubDate>Sat, 28 Nov 2026 00:03:55 +0000</pubDate>
-      <sparkle:version>16</sparkle:version>
-      <sparkle:shortVersionString>1.1.2</sparkle:shortVersionString>
+      <title>Version 1.1.3</title>
+      <pubDate>Sat, 28 Nov 2026 19:24:05 +0000</pubDate>
+      <sparkle:version>17</sparkle:version>
+      <sparkle:shortVersionString>1.1.3</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-      <link>https://github.com/robbietilton/Editroom/releases/tag/v1.1.2</link>
-      <changes><![CDATA[Magic: type @folder: to point Magic, Claude or ChatGPT at a folder in Media. Add :only to leave out the folders inside it.
-Magic: picking from the @ list now closes it.
-Viewer: small display fix when Magic starts.]]></changes>
-      <enclosure url="https://github.com/robbietilton/Editroom/releases/download/v1.1.2/Editroom.dmg" sparkle:edSignature="uhOx2XzF2HXB2rxHZ/CrDjIY04q5OmHS2Mj3bu589WpRl7HZTc/3uRlv73oH9NNaU7sQyTvded2wq44drdq7DQ==" length="12551183" type="application/octet-stream"/>
+      <link>https://github.com/robbietilton/Editroom/releases/tag/v1.1.3</link>
+      <changes><![CDATA[Titles: outline and drop shadow, a cleaner Text section, and Helvetica as the default font.
+Magic: fixed Claude not editing when Claude Code is set to plan mode.
+Playback: fixed the viewer sometimes freezing after jumping around the timeline while playing.
+Captions: they now show as soon as a project opens, and the caption field shows when you're typing in it.
+Alerts: clicking outside an alert no longer beeps.
+Settings: ⌘W closes Settings, and ChatGPT now comes first in Settings › Magic.]]></changes>
+      <enclosure url="https://github.com/robbietilton/Editroom/releases/download/v1.1.3/Editroom.dmg" sparkle:edSignature="y9uK4SMsxuF7oS/A4FA1aRXquGjngM76ULLbWotrrcocsT3MW3OEwvQzhUxVndVuOL3G3KWI585g2XXFmHLQCA==" length="12627084" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>
