@@ -425,7 +425,7 @@ struct RecipeOut {
     var seconds: Int
     @Guide(description: "Pacing: calm (longer, slower shots), fast (short, punchy shots), or unchanged", .anyOf(["unchanged", "calm", "fast"]))
     var pace: String
-    @Guide(description: "One colour look for every shot, none to take looks off, or unchanged",
+    @Guide(description: "One color look for every shot, none to take looks off, or unchanged",
            .anyOf(["unchanged", "none", "Warm film", "Golden hour", "Film print", "Teal and orange", "Pastel", "Bleach bypass", "Mono", "Cool night", "Faded"]))
     var look: String
     @Guide(description: "Music: off to remove it, add to put a song from their library under it, or unchanged", .anyOf(["unchanged", "off", "add"]))

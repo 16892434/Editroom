@@ -49,14 +49,38 @@ enum ClipKind: String, Codable {
 
 struct TextStyle: Codable, Hashable {
     var string = "Text"
-    /// Font family; empty means the system font.
-    var fontName = ""
+    /// Font family; empty means the system font. New titles start in Helvetica (older ones keep what they had).
+    var fontName = "Helvetica"
     var bold = true
     /// Point size relative to a 1080px tall frame.
     var size: Double = 110
     var color = RGBA.white
     var x = 0.5
     var y = 0.5
+    /// An outline round the letters; nil until one is set (older projects have none).
+    var outline: TextOutline?
+    /// A soft shadow under the letters; nil until one is set.
+    var shadow: TextShadow?
+
+    var showsOutline: Bool { outline?.on == true && (outline?.width ?? 0) > 0 }
+    var showsShadow: Bool { shadow?.on == true }
+}
+
+/// A title's outline. `width` is in points of a 1080-pixel-tall frame, like the text's size.
+struct TextOutline: Codable, Hashable {
+    var on = true
+    var color = RGBA(r: 0, g: 0, b: 0, a: 1)
+    var width: Double = 6
+}
+
+/// A title's drop shadow: straight down by `distance`, softened by `blur`, both in points of a 1080-pixel-tall
+/// frame; `opacity` 0-1.
+struct TextShadow: Codable, Hashable {
+    var on = true
+    var color = RGBA(r: 0, g: 0, b: 0, a: 1)
+    var opacity: Double = 0.6
+    var blur: Double = 14
+    var distance: Double = 5
 }
 
 enum FadeCurve: String, Codable, CaseIterable {

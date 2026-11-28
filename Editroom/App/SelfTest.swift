@@ -1479,6 +1479,39 @@ enum SelfTest {
             log("GAPS+PASTE \(closed && all && pasteOK ? "OK" : "FAIL") gap=\(closed) all=\(all) paste=\(pasteOK)")
             ok = ok && closed && all && pasteOK
         }
+        // Titles: an outline and a shadow draw round and under the letters (wider image, dark pixels past the
+        // white ones); projects from before them still open; off is as if there were none.
+        do {
+            let old = try? JSONDecoder().decode(TextStyle.self, from: Data(#"{"string":"Hi","fontName":"","bold":true,"size":110,"color":{"r":1,"g":1,"b":1,"a":1},"x":0.5,"y":0.5}"#.utf8))
+            var plain = TextStyle(); plain.string = "Title"
+            var styled = plain
+            styled.outline = TextOutline(width: 8)
+            styled.shadow = TextShadow()
+            var off = styled
+            off.outline?.on = false; off.shadow?.on = false
+            let size = CGSize(width: 1920, height: 1080)
+            let ctx = CIContext()
+            func dark(_ img: CIImage?) -> Int {
+                guard let img, let cg = ctx.createCGImage(img, from: img.extent),
+                      let data = cg.dataProvider?.data as Data? else { return -1 }
+                let row = cg.bytesPerRow, w = cg.width, h = cg.height
+                var n = 0
+                for y in stride(from: 0, to: h, by: 2) { for x in stride(from: 0, to: w, by: 2) {
+                    let p = y * row + x * 4
+                    // Opaque enough and dark: outline or shadow, not the white letters.
+                    if data[p + 3] > 60, Int(data[p]) + Int(data[p + 1]) + Int(data[p + 2]) < 120 { n += 1 }
+                } }
+                return n
+            }
+            let a = TextRenderer.image(plain, renderSize: size), b = TextRenderer.image(styled, renderSize: size), c = TextRenderer.image(off, renderSize: size)
+            let wider = (b?.extent.width ?? 0) > (a?.extent.width ?? 0)
+            let darkOK = dark(a) == 0 && dark(b) > 200 && dark(c) == 0
+            let opens = old?.outline == nil && old?.shadow == nil && old?.string == "Hi"
+            let kept = (try? JSONDecoder().decode(TextStyle.self, from: JSONEncoder().encode(styled))) == styled
+            let titleOK = wider && darkOK && opens && kept
+            log("TITLE STYLE \(titleOK ? "OK" : "FAIL") wider=\(wider) dark=\(darkOK) (\(dark(a)) \(dark(b)) \(dark(c))) opens=\(opens) kept=\(kept)")
+            ok = ok && titleOK
+        }
         // @folder: a folder in Media, with the folders inside it; two folders of the same name are told apart by
         // their path; Magic and the AI apps are told exactly which files it holds.
         do {
@@ -1818,19 +1851,19 @@ enum SelfTest {
             log("FILM PRINT \(good ? "OK" : "FAIL") worst=\(String(format: "%.4f", worst))")
             ok = ok && good
         }
-        // Copy and paste grade: the whole grade goes onto every selected visual clip (not sound), and
+        // Copy and paste grade: the whole grade goes onto every selected video or photo (not sound, titles or solids), and
         // one undo puts them all back.
         do {
             var p = Project()
             let v = p.videoTracks[0].id, au = p.audioTracks[0].id
-            var graded = Clip(trackID: v, kind: .solid, start: 0, duration: 2)
+            var graded = Clip(trackID: v, kind: .image, start: 0, duration: 2)
             var g = ColorGrade()
             g.look = "Warm film"
             g.lookIntensity = 0.6
             g.exposure = 0.4
             g.saturation = -12
             graded.grade = g
-            var other = Clip(trackID: v, kind: .solid, start: 2, duration: 2)
+            var other = Clip(trackID: v, kind: .image, start: 2, duration: 2)
             var og = ColorGrade()
             og.exposure = -1
             other.grade = og
@@ -1845,7 +1878,8 @@ enum SelfTest {
             m.selection = [other.id, plain.id, sound.id]
             let canPaste = m.canPasteGrade
             m.pasteGrade()
-            let pasted = m.project.clip(other.id)?.grade == g && m.project.clip(plain.id)?.grade == g && m.project.clip(sound.id)?.grade == nil
+            // Titles and sound take no grade (nor solids).
+            let pasted = m.project.clip(other.id)?.grade == g && m.project.clip(plain.id)?.grade == nil && m.project.clip(sound.id)?.grade == nil
             m.undo()
             let undone = m.project.clip(other.id)?.grade == og && m.project.clip(plain.id)?.grade == nil
             let good = canCopy && canPaste && pasted && undone

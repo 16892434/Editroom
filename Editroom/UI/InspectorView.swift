@@ -329,7 +329,9 @@ struct InspectorView: View {
         if visual.count == 1 { transitionSection(visual[0]) }
         if !visual.isEmpty { fadeSection(audio.isEmpty ? "Fade" : "Video fade", visual) }
         if !audio.isEmpty { fadeSection(visual.isEmpty ? "Fade" : "Audio fade", audio) }
-        if !visual.isEmpty { colorSection(visual) }
+        // Only footage is graded: a title's or a solid's colour is set directly.
+        let footage = visual.filter { $0.kind == .video || $0.kind == .image }
+        if !footage.isEmpty { colorSection(footage) }
 
     }
 
@@ -683,15 +685,123 @@ struct InspectorView: View {
                 .padding(6)
                 .frame(height: 68)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.field))
-            FontPicker(selection: c.text.fontName) { family in update { $0.fontName = family } }
-            HStack(spacing: 8) {
-                Chip(label: "Bold", active: c.text.bold) { update { $0.bold.toggle() } }
-                ColorField(color: c.text.color) { color in update { $0.color = color } }
+            // Rows like the rest of the Inspector: icon, name, then the control on the right.
+            titleRow("Font", icon: "textformat") {
+                FontPicker(selection: c.text.fontName) { family in update { $0.fontName = family } }
+                    .frame(width: 150)
+            }
+            titleRow("Weight", icon: "bold") {
+                Segments(options: ["Regular", "Bold"], selected: c.text.bold ? 1 : 0) { i in
+                    model.mutate { p in if let j = p.index(of: c.id) { p.clips[j].text.bold = i == 1 } }
+                }
+                .frame(width: 150)
             }
             ParamRow(icon: .symbol("textformat.size"), label: "Size", value: c.text.size, range: 12...600, logarithmic: true,
                      format: { "\(Int($0.rounded()))" },
                      onEditing: { if !$0 { model.commitLive() } },
                      onChange: { v in update { $0.size = v.rounded() } })
+            titleColorRow("Color", icon: "paintpalette", color: c.text.color, dim: false) { color in update { $0.color = color } }
+        }
+        textOutlineSection(c, update: update)
+        textShadowSection(c, update: update)
+    }
+
+    /// A title's outline: on or off with its eye, its colour and how wide. Folded until it's used.
+    @ViewBuilder private func textOutlineSection(_ c: Clip, update: @escaping (@escaping (inout TextStyle) -> Void) -> Void) -> some View {
+        let o = c.text.outline ?? TextOutline(on: false)
+        let done: (Bool) -> Void = { if !$0 { model.commitLive() } }
+        let set: (@escaping (inout TextOutline) -> Void) -> Void = { body in
+            update { s in
+                var v = s.outline ?? TextOutline()
+                // Changing it turns it on.
+                v.on = true
+                body(&v)
+                s.outline = v
+            }
+        }
+        InspectorSection("Outline", collapsedByDefault: true, marked: c.text.showsOutline,
+                         accessory: AnyView(CaptionEye(on: o.on) {
+                             model.mutate { p in
+                                 if let i = p.index(of: c.id) {
+                                     var v = p.clips[i].text.outline ?? TextOutline(on: false)
+                                     v.on.toggle()
+                                     p.clips[i].text.outline = v
+                                 }
+                             }
+                         })) {
+            titleColorRow("Color", icon: "paintpalette", color: o.color, dim: !o.on) { col in set { $0.color = col } }
+            ParamRow(icon: .symbol("lineweight"), label: "Width", value: o.width, range: 1...40,
+                     format: { "\(Int($0.rounded()))" }, onEditing: done,
+                     onChange: { v in set { $0.width = v.rounded() } })
+                .opacity(o.on ? 1 : 0.5)
+        }
+    }
+
+    /// A title's drop shadow: on or off with its eye, its colour, how strong, how soft and how far down.
+    @ViewBuilder private func textShadowSection(_ c: Clip, update: @escaping (@escaping (inout TextStyle) -> Void) -> Void) -> some View {
+        let sh = c.text.shadow ?? TextShadow(on: false)
+        let done: (Bool) -> Void = { if !$0 { model.commitLive() } }
+        let set: (@escaping (inout TextShadow) -> Void) -> Void = { body in
+            update { s in
+                var v = s.shadow ?? TextShadow()
+                v.on = true
+                body(&v)
+                s.shadow = v
+            }
+        }
+        InspectorSection("Shadow", collapsedByDefault: true, marked: c.text.showsShadow,
+                         accessory: AnyView(CaptionEye(on: sh.on) {
+                             model.mutate { p in
+                                 if let i = p.index(of: c.id) {
+                                     var v = p.clips[i].text.shadow ?? TextShadow(on: false)
+                                     v.on.toggle()
+                                     p.clips[i].text.shadow = v
+                                 }
+                             }
+                         })) {
+            Group {
+                titleColorRow("Color", icon: "paintpalette", color: sh.color, dim: !sh.on) { col in set { $0.color = col } }
+                ParamRow(icon: .symbol("circle.lefthalf.filled"), label: "Opacity", value: sh.opacity * 100, range: 0...100,
+                         format: { "\(Int($0.rounded()))%" }, onEditing: done,
+                         onChange: { v in set { $0.opacity = v.rounded() / 100 } })
+                ParamRow(icon: .symbol("aqi.medium"), label: "Blur", value: sh.blur, range: 0...60,
+                         format: { "\(Int($0.rounded()))" }, onEditing: done,
+                         onChange: { v in set { $0.blur = v.rounded() } })
+                ParamRow(icon: .symbol("arrow.down"), label: "Distance", value: sh.distance, range: 0...60,
+                         format: { "\(Int($0.rounded()))" }, onEditing: done,
+                         onChange: { v in set { $0.distance = v.rounded() } })
+            }
+            .opacity(sh.on ? 1 : 0.5)
+        }
+    }
+
+    /// A row in a title's sections: icon, name, then its control on the right.
+    private func titleRow<Control: View>(_ label: String, icon: String, @ViewBuilder control: () -> Control) -> some View {
+        HStack(spacing: 8) {
+            RowIconView(icon: .symbol(icon))
+                .foregroundStyle(Theme.textDim)
+                .frame(width: 18)
+            Text(label)
+                .font(.system(size: 11.5))
+                .foregroundStyle(Theme.text)
+            Spacer(minLength: 8)
+            control()
+        }
+    }
+
+    /// A colour row in a title's sections, laid out like the slider rows: icon, name, then the colour well.
+    private func titleColorRow(_ label: String, icon: String, color: RGBA, dim: Bool, set: @escaping (RGBA) -> Void) -> some View {
+        HStack(spacing: 8) {
+            RowIconView(icon: .symbol(icon))
+                .foregroundStyle(dim ? Theme.textFaint : Theme.textDim)
+                .frame(width: 18)
+            Text(label)
+                .font(.system(size: 11.5))
+                .foregroundStyle(dim ? Theme.textFaint : Theme.text)
+            Spacer()
+            ColorField(color: color, onChange: set)
+                .frame(width: 44)
+                .opacity(dim ? 0.4 : 1)
         }
     }
 
@@ -1119,26 +1229,43 @@ private struct CurveGlyph: View {
     }
 }
 
-private struct Chip: View {
-    let label: String
-    let active: Bool
-    let action: () -> Void
-    @State private var hovering = false
+/// A choice of a few, side by side in one field, the picked one raised (Regular or Bold).
+private struct Segments: View {
+    let options: [String]
+    let selected: Int
+    let pick: (Int) -> Void
 
     var body: some View {
-        Button(action: action) {
-            Text(label)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(active ? Theme.accent : (hovering ? Theme.text : Theme.textDim))
-                .padding(.horizontal, 10)
-                .frame(height: 26)
-                .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(active ? Theme.accent.opacity(0.16) : (hovering ? Theme.hover : Theme.field)))
-                .contentShape(Rectangle())
+        HStack(spacing: 2) {
+            ForEach(options.indices, id: \.self) { i in
+                Segment(title: options[i], on: i == selected) { if i != selected { pick(i) } }
+            }
         }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.12), value: hovering)
+        .padding(2)
+        .frame(height: 28)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.field))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.ink.opacity(0.05)))
+    }
+
+    private struct Segment: View {
+        let title: String
+        let on: Bool
+        let action: () -> Void
+        @State private var hovering = false
+
+        var body: some View {
+            Button(action: action) {
+                Text(title)
+                    .font(.system(size: 11, weight: on ? .semibold : .regular))
+                    .foregroundStyle(on ? Theme.text : (hovering ? Theme.text : Theme.textDim))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(on ? Theme.ink.opacity(0.14) : (hovering ? Theme.hover : .clear)))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering = $0 }
+            .animation(.easeOut(duration: 0.12), value: hovering)
+        }
     }
 }
 

@@ -167,10 +167,12 @@ enum CompositionBuilder {
                         layers.append(RenderLayer(clip: clip, source: .image(fitted), cube: GradeBaker.cube(for: clip.grade), plan: plan))
                     case .solid:
                         let c = clip.color
-                        layers.append(RenderLayer(clip: clip, source: .color(CIColor(red: c.r, green: c.g, blue: c.b, alpha: c.a)), cube: GradeBaker.cube(for: clip.grade), plan: plan))
+                        // Solids aren't graded, like titles: their colour is what's set.
+                        layers.append(RenderLayer(clip: clip, source: .color(CIColor(red: c.r, green: c.g, blue: c.b, alpha: c.a)), cube: nil, plan: plan))
                     case .text:
                         guard let img = TextRenderer.image(clip.text, renderSize: canvas) else { continue }
-                        layers.append(RenderLayer(clip: clip, source: .image(img), cube: GradeBaker.cube(for: clip.grade), plan: plan))
+                        // Titles aren't graded (one from before keeps its grade saved, but it isn't drawn), nor are solids.
+                        layers.append(RenderLayer(clip: clip, source: .image(img), cube: nil, plan: plan))
                     case .audio:
                         continue
                     }
@@ -433,7 +435,13 @@ enum TextRenderer {
         ])
         let opts: NSString.DrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
         let bounds = attr.boundingRect(with: CGSize(width: renderSize.width * 0.94, height: .greatestFiniteMagnitude), options: opts)
-        let pad = ceil(pt * 0.25)
+        // Sizes given for a 1080-pixel-tall frame, at this one's size.
+        let k = renderSize.height / 1080
+        let outline = style.showsOutline ? style.outline : nil
+        let shadow = style.showsShadow ? style.shadow : nil
+        let outlineW = CGFloat(outline?.width ?? 0) * k
+        let shadowReach = shadow.map { CGFloat($0.blur * 1.5 + $0.distance) * k } ?? 0
+        let pad = ceil(pt * 0.25 + outlineW + shadowReach)
         let tw = ceil(bounds.width), th = ceil(bounds.height)
         let w = Int(tw + pad * 2), h = Int(th + pad * 2)
         guard w > 0, h > 0, w < 16384, h < 16384,
@@ -443,7 +451,26 @@ enum TextRenderer {
         else { return nil }
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
-        attr.draw(with: CGRect(x: pad, y: pad, width: tw, height: th), options: opts)
+        let r = CGRect(x: pad, y: pad, width: tw, height: th)
+        if let shadow {
+            // One shadow for the letters and their outline together, not one for each.
+            let s = shadow.color
+            ctx.setShadow(offset: CGSize(width: 0, height: -CGFloat(shadow.distance) * k), blur: CGFloat(shadow.blur) * k,
+                          color: CGColor(srgbRed: s.r, green: s.g, blue: s.b, alpha: CGFloat(shadow.opacity)))
+            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+        }
+        if let outline, outlineW > 0 {
+            // A stroke centred on the letters' edge, drawn under them: what shows outside is half its width.
+            let o = outline.color
+            let stroke = NSMutableAttributedString(attributedString: attr)
+            let all = NSRange(location: 0, length: stroke.length)
+            let ns = NSColor(srgbRed: o.r, green: o.g, blue: o.b, alpha: o.a)
+            stroke.addAttributes([.foregroundColor: ns, .strokeColor: ns, .strokeWidth: 200 * outlineW / pt], range: all)
+            ctx.setLineJoin(.round)
+            stroke.draw(with: r, options: opts)
+        }
+        attr.draw(with: r, options: opts)
+        if shadow != nil { ctx.endTransparencyLayer() }
         NSGraphicsContext.restoreGraphicsState()
         guard let cg = ctx.makeImage() else { return nil }
 

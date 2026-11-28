@@ -2301,10 +2301,10 @@ final class EditorModel: ObservableObject {
     /// pasting clears grades.
     @Published private(set) var copiedGrade: ColorGrade??
 
-    /// Selected clips that take a colour grade (everything but sound), on unlocked tracks.
+    /// Selected clips that take a colour grade (video and photos: not sound, titles or solids), on unlocked tracks.
     private var gradableSelection: [Clip] {
         let ids = project.unlocked(selection)
-        return project.clips.filter { ids.contains($0.id) && $0.kind != .audio }
+        return project.clips.filter { ids.contains($0.id) && ($0.kind == .video || $0.kind == .image) }
     }
 
     var canCopyGrade: Bool { gradableSelection.count == 1 }

@@ -51,7 +51,7 @@ enum MCPTools {
                  ["url": str("https link to the audio file itself."), "name": str("What to call it, like the track and artist."),
                   "source_page": str("The page you found it on."), "licence": str("What the licence says, for example \"Pixabay Content License: free to use, no attribution required\".")],
                  required: ["url", "source_page", "licence"]),
-            tool("analyze_media", "Analyze media", "For a video or photo: its best moments, scored for focus, exposure, colour, faces and steadiness. For music: tempo, beats and where bars start. Done on this Mac; cached.",
+            tool("analyze_media", "Analyze media", "For a video or photo: its best moments, scored for focus, exposure, color, faces and steadiness. For music: tempo, beats and where bars start. Done on this Mac; cached.",
                  ["asset_id": str("A library item's id."), "moment_length": num("Length of moments to look for, in seconds (default 2).")], required: ["asset_id"], readOnly: true),
             tool("get_transcript", "Get transcript", "What's said in a video or sound file, heard on this Mac: its sentences and pauses with their times in the file (and each word's time if you ask). Use it for anything with people talking: to cut pauses, retakes and filler, keep sentences whole, find a moment by what's said, or put pictures over the talking. Made in the background after import; cached.",
                  ["asset_id": str("A library item's id."), "words": ["type": "boolean", "description": "Also every word with its start and end (default false)."]], required: ["asset_id"], readOnly: true),
@@ -94,7 +94,7 @@ enum MCPTools {
                                      "required": ["at", "text"]]]]),
             tool("split_clip", "Split clip", "Cuts a clip (and its linked clip) in two with the blade. Returns the new right-hand pieces.", ["clip_id": str("A clip's id."), "at": num("Timeline time inside the clip.")], required: ["clip_id", "at"]),
             tool("delete_clips", "Delete clips", "Deletes clips and anything linked to them.", ["clip_ids": ["type": "array", "items": ["type": "string"]], "ripple": ["type": "boolean", "description": "Close the gap left behind (default false)."]], required: ["clip_ids"]),
-            tool("set_grade", "Set grade", "Colour for video, photo and title clips. Leave out what shouldn't change.",
+            tool("set_grade", "Set grade", "Color for video and photo clips (titles and solids have their own color, not a grade). Leave out what shouldn't change.",
                  ["clip_ids": ["type": "array", "items": ["type": "string"]], "look": str("A look from list_looks, a .cube file path, or \"none\"."),
                   "look_intensity": num("0...1."), "exposure": num("Stops, -2...2."), "contrast": num("-50...50."), "saturation": num("-100...100."),
                   "temperature": num("-50...50, negative is cooler."), "tint": num("-50...50, positive is toward magenta."),
@@ -449,7 +449,10 @@ enum MCPTools {
             var edits: [MagicEdit] = []
             for s in raw {
                 guard let id = UUID(uuidString: s), let c = p.clip(id) else { throw MCPToolError("No clip with id \(s).") }
-                guard c.kind != .audio else { throw MCPToolError("\(p.name(of: c)) is sound; it has no colour.") }
+                guard c.kind != .audio else { throw MCPToolError("\(p.name(of: c)) is sound; it has no color.") }
+                guard c.kind == .video || c.kind == .image else {
+                    throw MCPToolError("\(p.name(of: c)) is a \(c.kind == .text ? "title: its color, outline and shadow are set with set_title_style" : "solid: its color is set with set_solid_color"), not graded.")
+                }
                 if let look = args["look"] as? String {
                     if look.lowercased() == "none" {
                         edits.append(.change(id, "No look") { proj in
@@ -471,7 +474,7 @@ enum MCPTools {
                 let lows = args["shadows_level"] as? Double, mids = args["midtones_level"] as? Double, highs = args["highlights_level"] as? Double
                 let enabled = args["enabled"] as? Bool
                 if intensity != nil || temp != nil || tint != nil || lows != nil || mids != nil || highs != nil || enabled != nil {
-                    edits.append(.change(id, "Colour") { proj in
+                    edits.append(.change(id, "Color") { proj in
                         guard let i = proj.index(of: id) else { return }
                         var g = proj.clips[i].grade ?? ColorGrade()
                         if let intensity { g.lookIntensity = intensity.clamped(to: 0...1) }
@@ -889,7 +892,15 @@ extension MCPTools {
             tool("set_title_style", "Title style", "A title's words and look. Leave out what shouldn't change.",
                  ["clip_id": str("A title clip's id."), "text": str("The words."), "font": str("A font family installed on this Mac, or \"System\"."),
                   "size": num("Points, for a 1080-pixel-tall frame (12...600; default 110)."), "bold": ["type": "boolean"],
-                  "color": str("Hex, like #FFFFFF."), "x": num("Its centre across, 0 (left) to 1 (right)."), "y": num("Its centre down, 0 (top) to 1 (bottom).")],
+                  "color": str("Hex, like #FFFFFF."), "x": num("Its centre across, 0 (left) to 1 (right)."), "y": num("Its centre down, 0 (top) to 1 (bottom)."),
+                  "outline": ["type": "boolean", "description": "An outline round the letters, on or off."],
+                  "outline_color": str("Hex, like #000000 (turns the outline on)."),
+                  "outline_width": num("Points, for a 1080-pixel-tall frame (1...40; default 6; turns the outline on)."),
+                  "shadow": ["type": "boolean", "description": "A soft drop shadow, on or off (helps light text over bright footage)."],
+                  "shadow_color": str("Hex (default #000000; turns the shadow on)."),
+                  "shadow_opacity": num("0...1 (default 0.6; turns the shadow on)."),
+                  "shadow_blur": num("Softness in points, for a 1080-pixel-tall frame (0...60; default 14; turns the shadow on)."),
+                  "shadow_distance": num("How far down, in points for a 1080-pixel-tall frame (0...60; default 5; turns the shadow on).")],
                  required: ["clip_id"]),
             tool("freeze_frame", "Freeze frame", "Holds one frame of a video clip: the clip is cut there, the held frame goes in, and what follows on its tracks moves along to make room.",
                  ["clip_id": str("A video clip's id."), "at": num("Timeline time inside the clip (default: its middle)."), "seconds": num("How long to hold (default 2).")],
@@ -902,9 +913,9 @@ extension MCPTools {
                  ["track": str("V1, V2… or A1, A2…"), "hidden": ["type": "boolean", "description": "Video tracks."], "muted": ["type": "boolean", "description": "Audio tracks."],
                   "solo": ["type": "boolean", "description": "Audio tracks."], "locked": ["type": "boolean"], "gain_db": num("Audio tracks, -60...12.")],
                  required: ["track"]),
-            tool("add_solid", "Add solid", "Adds a solid colour (a background, a flash, a colour card).",
+            tool("add_solid", "Add solid", "Adds a solid color (a background, a flash, a color card).",
                  ["color": str("Hex, like #000000 (default black)."), "start": num("Default 0."), "duration": num("Default 3."), "track": str("A video track (default: one that's free there).")]),
-            tool("set_solid_color", "Solid colour", "Changes a solid's colour.", ["clip_id": str("A solid's id."), "color": str("Hex, like #1A1A1A.")], required: ["clip_id", "color"]),
+            tool("set_solid_color", "Solid color", "Changes a solid's color.", ["clip_id": str("A solid's id."), "color": str("Hex, like #1A1A1A.")], required: ["clip_id", "color"]),
         ]
     }
 
@@ -915,7 +926,7 @@ extension MCPTools {
     private static func colorArg(_ v: Any?) throws -> RGBA? {
         guard let s = (v as? String)?.trimmingCharacters(in: .whitespaces) else { return nil }
         let h = s.hasPrefix("#") ? String(s.dropFirst()) : s
-        guard h.count == 6, let n = UInt32(h, radix: 16) else { throw MCPToolError("Colours are hex, like #FF4A1C.") }
+        guard h.count == 6, let n = UInt32(h, radix: 16) else { throw MCPToolError("Colors are hex, like #FF4A1C.") }
         return RGBA(r: Double(n >> 16 & 255) / 255, g: Double(n >> 8 & 255) / 255, b: Double(n & 255) / 255, a: 1)
     }
 
@@ -1162,8 +1173,16 @@ extension MCPTools {
             let size = double(args["size"]).map { $0.clamped(to: 12...600) }
             let bold = args["bold"] as? Bool
             let x = double(args["x"]).map { $0.clamped(to: 0...1) }, y = double(args["y"]).map { $0.clamped(to: 0...1) }
-            guard font != nil || color != nil || words != nil || size != nil || bold != nil || x != nil || y != nil else {
-                throw MCPToolError("Give at least one of text, font, size, bold, color, x, y.")
+            let outlineOn = args["outline"] as? Bool, outlineColor = try colorArg(args["outline_color"])
+            let outlineWidth = double(args["outline_width"]).map { $0.clamped(to: 1...40) }
+            let shadowOn = args["shadow"] as? Bool, shadowColor = try colorArg(args["shadow_color"])
+            let shadowOpacity = double(args["shadow_opacity"]).map { $0.clamped(to: 0...1) }
+            let shadowBlur = double(args["shadow_blur"]).map { $0.clamped(to: 0...60) }
+            let shadowDistance = double(args["shadow_distance"]).map { $0.clamped(to: 0...60) }
+            let outlineSet = outlineOn != nil || outlineColor != nil || outlineWidth != nil
+            let shadowSet = shadowOn != nil || shadowColor != nil || shadowOpacity != nil || shadowBlur != nil || shadowDistance != nil
+            guard font != nil || color != nil || words != nil || size != nil || bold != nil || x != nil || y != nil || outlineSet || shadowSet else {
+                throw MCPToolError("Give at least one of text, font, size, bold, color, x, y, outline…, shadow….")
             }
             var edits: [MagicEdit] = []
             if let words { edits.append(.type(c.id, words)) }
@@ -1175,6 +1194,22 @@ extension MCPTools {
                 if let bold { q.clips[i].text.bold = bold }
                 if let x { q.clips[i].text.x = x }
                 if let y { q.clips[i].text.y = y }
+                if outlineSet {
+                    var o = q.clips[i].text.outline ?? TextOutline()
+                    o.on = outlineOn ?? true
+                    if let outlineColor { o.color = outlineColor }
+                    if let outlineWidth { o.width = outlineWidth }
+                    q.clips[i].text.outline = o
+                }
+                if shadowSet {
+                    var s = q.clips[i].text.shadow ?? TextShadow()
+                    s.on = shadowOn ?? true
+                    if let shadowColor { s.color = shadowColor }
+                    if let shadowOpacity { s.opacity = shadowOpacity }
+                    if let shadowBlur { s.blur = shadowBlur }
+                    if let shadowDistance { s.distance = shadowDistance }
+                    q.clips[i].text.shadow = s
+                }
             })
             try await perform(edits, model, who, draft)
             return json(clipsJSON([c.id], now()))
@@ -1297,7 +1332,7 @@ extension MCPTools {
             let c = try clipArg(args, p)
             guard c.kind == .solid else { throw MCPToolError("That clip isn't a solid.") }
             guard let color = try colorArg(args["color"]) else { throw MCPToolError("color is needed, like #000000.") }
-            try await perform([.change(c.id, "Colour") { q in if let i = q.index(of: c.id) { q.clips[i].color = color } }], model, who, draft)
+            try await perform([.change(c.id, "Color") { q in if let i = q.index(of: c.id) { q.clips[i].color = color } }], model, who, draft)
             return json(clipsJSON([c.id], now()))
 
         default:
