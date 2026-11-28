@@ -1,4 +1,5 @@
 import AVFoundation
+import os
 import CoreImage
 import QuartzCore
 
@@ -289,6 +290,7 @@ final class PlaybackEngine {
                     self.performSeek()
                 } else {
                     self.isSeeking = false
+                    self.seekLanded = CACurrentMediaTime()
                     switch self.afterSeek {
                     case .startSound: self.syncSound()
                     case .pictureToSound: self.syncPicture()
@@ -569,15 +571,56 @@ final class PlaybackEngine {
         }
         guard let output = videoOutput else { return nil }
         if let frame = take(from: output) {
+            lastTaken = CACurrentMediaTime()
             retire()
             return frame
         }
+        healIfStuck()
         // The new edit's first picture isn't out yet: the old one's, as it plays on.
         if let r = retiring {
             if CACurrentMediaTime() > r.until || !isPlaying { retire(); return nil }
             if let o = r.output, let frame = take(from: o) { return frame }
         }
         return nil
+    }
+
+    // MARK: A frame output that stopped
+
+    /// When the player's frame output last gave the viewer a frame, and when the last seek landed.
+    private var lastTaken = 0.0
+    private var seekLanded = 0.0
+    private var lastHeal = 0.0
+    private static let log = Logger(subsystem: "com.wonderassembly.Editroom", category: "playback")
+
+    /// Now and then (rarely, after quick jumps made while playing) the frame output stops handing out frames: the
+    /// player plays on and the playhead moves, but the viewer keeps the last picture. Seen as the playhead getting
+    /// away from the picture with no new frame for a quarter of a second, a fresh output takes over and the frame
+    /// there is asked for again, so it's a moment's hitch rather than a picture that stays stuck. Noted in the
+    /// system log (Console, "playback"), so a hitch can be told apart from something else.
+    private func healIfStuck() {
+        guard !stillShowing, scrubReady == nil, !isSeeking, !handingOff, let item = player.currentItem,
+              item.status == .readyToPlay, let old = videoOutput else { return }
+        let now = CACurrentMediaTime()
+        guard now - lastHeal > 0.5, now - lastTaken > 0.25 else { return }
+        let stuck: Bool
+        if isPlaying {
+            stuck = abs(currentTime - shownTime) > 0.25
+        } else {
+            stuck = seekLanded > lastTaken && now - seekLanded > 0.25 && abs(targetTime - shownTime) > 1.5 / max(fps, 1)
+        }
+        guard stuck else { return }
+        lastHeal = now
+        let wait = Int((now - lastTaken) * 1000), at = isPlaying ? currentTime : targetTime, shown = shownTime
+        Self.log.notice("Viewer stalled \(wait) ms (picture \(shown, format: .fixed(precision: 3)), playhead \(at, format: .fixed(precision: 3))): fresh frame output")
+        let fresh = AVPlayerItemVideoOutput(pixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: frameFormat,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
+        ])
+        item.remove(old)
+        item.add(fresh)
+        videoOutput = fresh
+        // Paused: the frame where it is, asked for again.
+        if !isPlaying { refresh(at: targetTime) }
     }
 
     /// The newest frame from `output` for now, if there's one not yet shown.
