@@ -2090,6 +2090,8 @@ final class EditorModel: ObservableObject {
         h.combine(project.captionedClips)
         h.combine(project.captionFixes)
         h.combine(transcriptVersion)
+        // Which of their files have loaded: a project just opened has none yet, and its captions come in as they do.
+        for c in project.captionedClips { h.combine(c.assetID.map { media.soundURL($0) != nil } ?? false) }
         let key = h.finalize()
         if let c = captionCache, c.key == key { return c.blocks }
         let blocks = CaptionLayout.blocks(project) { media.transcript($0.id) }

@@ -679,12 +679,7 @@ struct InspectorView: View {
             }
         }
         InspectorSection("Text") {
-            TextEditor(text: Binding(get: { c.text.string }, set: { s in update { $0.string = s } }))
-                .font(.system(size: 11.5))
-                .scrollContentBackground(.hidden)
-                .padding(6)
-                .frame(height: 68)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.field))
+            TitleTextBox(text: Binding(get: { c.text.string }, set: { s in update { $0.string = s } }))
             // Rows like the rest of the Inspector: icon, name, then the control on the right.
             titleRow("Font", icon: "textformat") {
                 FontPicker(selection: c.text.fontName) { family in update { $0.fontName = family } }
@@ -1226,6 +1221,23 @@ private struct CurveGlyph: View {
             }
             ctx.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
         }
+    }
+}
+
+/// A title's words, outlined while typing in it like the other fields.
+private struct TitleTextBox: View {
+    @Binding var text: String
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextEditor(text: $text)
+            .font(.system(size: 11.5))
+            .scrollContentBackground(.hidden)
+            .focused($focused)
+            .padding(6)
+            .frame(height: 68)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.field))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.text.opacity(focused ? 0.85 : 0)))
     }
 }
 
