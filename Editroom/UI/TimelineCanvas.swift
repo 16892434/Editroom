@@ -82,7 +82,8 @@ final class TimelineCanvas: NSView {
         /// The outer edge of a transition's mark: its length, measured from the cut (a dip sits across it).
         /// `base` is the edit before the drag: each step starts from it, so room made for a longer length gives the
         /// footage back as the length comes down again.
-        case transitionEdge(into: UUID, cut: Double, dip: Bool, base: Project)
+        /// `outward` is +1 for an edge after the cut, -1 for one before it: past the cut the length stays at its least.
+        case transitionEdge(into: UUID, cut: Double, outward: Double, dip: Bool, base: Project)
     }
 
     private var drag = Drag.none
@@ -551,7 +552,7 @@ final class TimelineCanvas: NSView {
         case .transitionEdge:
             if !model.selection.contains(h.clip.id) { model.selection = group }
             model.commitLive()
-            drag = .transitionEdge(into: h.clip.id, cut: h.clip.start, dip: h.clip.transitionIn?.kind == .dipToBlack, base: model.project)
+            drag = .transitionEdge(into: h.clip.id, cut: h.clip.start, outward: p.x < x(h.clip.start) ? -1 : 1, dip: h.clip.transitionIn?.kind == .dipToBlack, base: model.project)
         case .body:
             if extend {
                 if model.selection.contains(h.clip.id) { model.selection.subtract(group) } else { model.selection.formUnion(group) }
@@ -641,9 +642,9 @@ final class TimelineCanvas: NSView {
             model.updateMarkerLive(id) { $0.time = snapped }
             scrubReadout = snapped
             needsDisplay = true
-        case .transitionEdge(let id, let cut, let dip, let base):
+        case .transitionEdge(let id, let cut, let outward, let dip, let base):
             let fps = model.project.fps
-            let reach = abs(time(atX: p.x) - cut) * (dip ? 2 : 1)
+            let reach = max(0, (time(atX: p.x) - cut) * outward) * (dip ? 2 : 1)
             let length = min(5, max(0.1, (reach * fps).rounded() / fps))
             model.live(autoCommit: false) { proj in
                 proj = base
@@ -1445,7 +1446,7 @@ final class TimelineCanvas: NSView {
             ctx.restoreGState()
             ctx.addPath(path)
             let grabbed: Bool = {
-                if case .transitionEdge(let id, _, _, _) = drag { return id == b.id }
+                if case .transitionEdge(let id, _, _, _, _) = drag { return id == b.id }
                 return hover?.id == b.id && hover?.zone == .transitionEdge
             }()
             ctx.setStrokeColor(NSColor.white.withAlphaComponent(model.selection.contains(b.id) || grabbed ? 1 : 0.75).cgColor)
