@@ -11,6 +11,8 @@ struct InspectorView: View {
     @State private var speedOrigin: [Clip]?
     /// Which colours Hue/Saturation's sliders change (Master: all of them).
     @State private var hueRange = HueSaturation.Range.master
+    /// A section just added from the + (by its title): the Inspector scrolls to it, so it's never added out of view.
+    @State private var reveal: String?
     @State private var rampOrigin: [Clip]?
     /// Where the playhead was before a ramp dot's drag moved it to the dot; put back when the drag ends.
     @State private var rampPlayhead: Double?
@@ -53,6 +55,7 @@ struct InspectorView: View {
             .padding(.trailing, 13)
             .frame(height: 44)
 
+            ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     if clips.isEmpty, showsCaptions {
@@ -66,6 +69,15 @@ struct InspectorView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 4)
                 .padding(.bottom, 18)
+            }
+            .onChange(of: reveal) { _, title in
+                guard let title else { return }
+                // Once it's laid out.
+                DispatchQueue.main.async {
+                    withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(title, anchor: .top) }
+                    reveal = nil
+                }
+            }
             }
         }
         .background(Theme.panel)
@@ -338,14 +350,14 @@ struct InspectorView: View {
         } else if visual.count == 1, visual[0].kind == .text {
             textTransformSection(visual[0])
         }
-        if visual.count == 1 { transitionSection(visual[0]) }
+        if !visual.isEmpty { transitionSection(visual) }
         if !visual.isEmpty { fadeSection(audio.isEmpty ? "Fade" : "Video fade", visual) }
         if !audio.isEmpty { fadeSection(visual.isEmpty ? "Fade" : "Audio fade", audio) }
         // Only footage is graded: a title's or a solid's colour is set directly.
         let graded = visual.filter { ($0.kind == .video || $0.kind == .image) && $0.grade != nil }
         if !graded.isEmpty { colorSection(graded) }
         // Added effects, then the button to add another: one clip (a video, photo or solid) at a time.
-        if visual.count == 1, visual[0].isTransformable { effectSections(visual[0]) }
+        if !visual.isEmpty, visual.allSatisfy(\.isTransformable) { effectSections(visual) }
     }
 
     // MARK: Section menus
@@ -402,13 +414,26 @@ struct InspectorView: View {
         model.mutate { p in if let i = p.index(of: id) { body(&p.clips[i]) } }
     }
 
-    @ViewBuilder private func effectSections(_ c: Clip) -> some View {
+    /// The same, for every clip in `ids` (one undo step).
+    private func effect(_ ids: Set<UUID>, _ body: @escaping (inout Clip) -> Void) {
+        model.mutate { p in for i in p.clips.indices where ids.contains(p.clips[i].id) { body(&p.clips[i]) } }
+    }
+
+    private func liveEffect(_ ids: Set<UUID>, _ body: @escaping (inout Clip) -> Void) {
+        model.live(autoCommit: false) { p in for i in p.clips.indices where ids.contains(p.clips[i].id) { body(&p.clips[i]) } }
+    }
+
+    /// The added effects' sections, for one clip or several: a section shows when any picked clip has that effect,
+    /// shows the first one's values, and a change goes to every picked clip that has it.
+    @ViewBuilder private func effectSections(_ clips: [Clip]) -> some View {
         let done: (Bool) -> Void = { if !$0 { model.commitLive() } }
-        if let hs = c.hueSaturation {
+        if let c = clips.first(where: { $0.hueSaturation != nil }), let hs = c.hueSaturation {
+            let have = clips.filter { $0.hueSaturation != nil }
+            let ids = Set(have.map(\.id))
             let shift = hs.shift(hueRange)
             let setShift: (@escaping (inout HueSaturation.Shift) -> Void) -> Void = { body in
                 let range = hueRange
-                liveEffect(c.id) { clip in
+                liveEffect(ids) { clip in
                     var v = clip.hueSaturation ?? HueSaturation()
                     var sh = v.shift(range)
                     body(&sh)
@@ -416,11 +441,11 @@ struct InspectorView: View {
                     clip.hueSaturation = v
                 }
             }
-            InspectorSection("Hue/Saturation", menu: sectionMenu("Hue/Saturation", source: c, targets: [c], apply: { $0.hueSaturation = $1.hueSaturation },
+            InspectorSection("Hue/Saturation", menu: sectionMenu("Hue/Saturation", source: have.count == 1 ? c : nil, targets: have, apply: { $0.hueSaturation = $1.hueSaturation },
                                                                   resettable: true,
-                                                                  reset: hs.isNeutral ? nil : { effect(c.id) { $0.hueSaturation?.shifts = [:] } },
-                                                                  remove: { effect(c.id) { $0.hueSaturation = nil } }),
-                             accessory: AnyView(CaptionEye(on: hs.on) { effect(c.id) { $0.hueSaturation?.on.toggle() } })) {
+                                                                  reset: hs.isNeutral ? nil : { effect(ids) { $0.hueSaturation?.shifts = [:] } },
+                                                                  remove: { effect(ids) { $0.hueSaturation = nil } }),
+                             accessory: AnyView(CaptionEye(on: hs.on) { effect(ids) { $0.hueSaturation?.on.toggle() } })) {
                 Group {
                     titleRow("Colors", icon: "paintpalette") {
                         MenuField(label: hueRange.label) {
@@ -443,80 +468,88 @@ struct InspectorView: View {
                 .opacity(hs.on ? 1 : 0.5)
             }
         }
-        if let lv = c.levels {
-            InspectorSection("Levels", menu: sectionMenu("Levels", source: c, targets: [c], apply: { $0.levels = $1.levels },
+        if let c = clips.first(where: { $0.levels != nil }), let lv = c.levels {
+            let have = clips.filter { $0.levels != nil }
+            let ids = Set(have.map(\.id))
+            InspectorSection("Levels", menu: sectionMenu("Levels", source: have.count == 1 ? c : nil, targets: have, apply: { $0.levels = $1.levels },
                                                           resettable: true,
-                                                          reset: lv.isNeutral ? nil : { effect(c.id) { $0.levels?.black = 0; $0.levels?.white = 255 } },
-                                                          remove: { effect(c.id) { $0.levels = nil } }),
-                             accessory: AnyView(CaptionEye(on: lv.on) { effect(c.id) { $0.levels?.on.toggle() } })) {
+                                                          reset: lv.isNeutral ? nil : { effect(ids) { $0.levels?.black = 0; $0.levels?.white = 255 } },
+                                                          remove: { effect(ids) { $0.levels = nil } }),
+                             accessory: AnyView(CaptionEye(on: lv.on) { effect(ids) { $0.levels?.on.toggle() } })) {
                 Group {
                     LevelsHistogram(model: model, clip: c, black: lv.black, white: lv.white)
                     ParamRow(icon: .symbol("circle.lefthalf.filled"), label: "Black", value: lv.black, range: 0...254,
                              format: { "\(Int($0.rounded()))" }, onEditing: done,
-                             onChange: { v in liveEffect(c.id) { clip in let top = clip.levels?.white ?? 255; clip.levels?.black = min(v.rounded(), top - 1) } })
+                             onChange: { v in liveEffect(ids) { clip in let top = clip.levels?.white ?? 255; clip.levels?.black = min(v.rounded(), top - 1) } })
                     ParamRow(icon: .symbol("sun.max"), label: "White", value: lv.white, range: 1...255,
                              format: { "\(Int($0.rounded()))" }, onEditing: done,
-                             onChange: { v in liveEffect(c.id) { clip in let bottom = clip.levels?.black ?? 0; clip.levels?.white = max(v.rounded(), bottom + 1) } })
+                             onChange: { v in liveEffect(ids) { clip in let bottom = clip.levels?.black ?? 0; clip.levels?.white = max(v.rounded(), bottom + 1) } })
                 }
                 .opacity(lv.on ? 1 : 0.5)
             }
         }
-        if let m = c.mask {
-            InspectorSection("Mask", menu: sectionMenu("Mask", source: c, targets: [c], apply: { $0.mask = $1.mask },
+        if let c = clips.first(where: { $0.mask != nil }), let m = c.mask {
+            let have = clips.filter { $0.mask != nil }
+            let ids = Set(have.map(\.id))
+            InspectorSection("Mask", menu: sectionMenu("Mask", source: have.count == 1 ? c : nil, targets: have, apply: { $0.mask = $1.mask },
                                                         resettable: true,
-                                                        reset: m == ClipMask(on: m.on) ? nil : { effect(c.id) { $0.mask = ClipMask(on: m.on) } },
-                                                        remove: { effect(c.id) { $0.mask = nil } }),
-                             accessory: AnyView(CaptionEye(on: m.on) { effect(c.id) { $0.mask?.on.toggle() } })) {
+                                                        reset: m == ClipMask(on: m.on) ? nil : { effect(ids) { $0.mask = ClipMask(on: m.on) } },
+                                                        remove: { effect(ids) { $0.mask = nil } }),
+                             accessory: AnyView(CaptionEye(on: m.on) { effect(ids) { $0.mask?.on.toggle() } })) {
                 Group {
                     ParamRow(icon: .symbol("square.dashed"), label: "Corners", value: m.corners, range: 0...100,
                              format: { "\(Int($0.rounded()))%" }, onEditing: done,
-                             onChange: { v in liveEffect(c.id) { $0.mask?.corners = v.rounded() } })
+                             onChange: { v in liveEffect(ids) { $0.mask?.corners = v.rounded() } })
                     ParamRow(icon: .symbol("aqi.medium"), label: "Feather", value: m.feather, range: 0...200,
                              format: { "\(Int($0.rounded()))" }, onEditing: done,
-                             onChange: { v in liveEffect(c.id) { $0.mask?.feather = v.rounded() } })
+                             onChange: { v in liveEffect(ids) { $0.mask?.feather = v.rounded() } })
                     ParamRow(icon: .symbol("shadow"), label: "Shadow", value: m.shadow ?? 0, range: 0...100,
                              format: { "\(Int($0.rounded()))" }, onEditing: done,
-                             onChange: { v in liveEffect(c.id) { $0.mask?.shadow = v.rounded() } })
+                             onChange: { v in liveEffect(ids) { $0.mask?.shadow = v.rounded() } })
                 }
                 .opacity(m.on ? 1 : 0.5)
             }
         }
-        if let k = c.greenScreen {
-            InspectorSection("Green Screen", menu: sectionMenu("Green Screen", source: c, targets: [c], apply: { $0.greenScreen = $1.greenScreen },
+        if let c = clips.first(where: { $0.greenScreen != nil }), let k = c.greenScreen {
+            let have = clips.filter { $0.greenScreen != nil }
+            let ids = Set(have.map(\.id))
+            InspectorSection("Green Screen", menu: sectionMenu("Green Screen", source: have.count == 1 ? c : nil, targets: have, apply: { $0.greenScreen = $1.greenScreen },
                                                                 resettable: true,
-                                                                reset: k == ChromaKey(on: k.on) ? nil : { effect(c.id) { $0.greenScreen = ChromaKey(on: k.on) } },
-                                                                remove: { effect(c.id) { $0.greenScreen = nil } }),
-                             accessory: AnyView(CaptionEye(on: k.on) { effect(c.id) { $0.greenScreen?.on.toggle() } })) {
+                                                                reset: k == ChromaKey(on: k.on) ? nil : { effect(ids) { $0.greenScreen = ChromaKey(on: k.on) } },
+                                                                remove: { effect(ids) { $0.greenScreen = nil } }),
+                             accessory: AnyView(CaptionEye(on: k.on) { effect(ids) { $0.greenScreen?.on.toggle() } })) {
                 Group {
                     titleRow("Screen", icon: "rectangle.inset.filled") {
-                        Segments(options: ["Green", "Blue"], selected: k.blue ? 1 : 0) { i in effect(c.id) { $0.greenScreen?.blue = i == 1 } }
+                        Segments(options: ["Green", "Blue"], selected: k.blue ? 1 : 0) { i in effect(ids) { $0.greenScreen?.blue = i == 1 } }
                             .frame(width: 150)
                     }
                     ParamRow(icon: .symbol("slider.horizontal.3"), label: "Amount", value: k.threshold, range: 0...100,
                              format: { "\(Int($0.rounded()))" }, onEditing: done,
-                             onChange: { v in liveEffect(c.id) { $0.greenScreen?.threshold = v.rounded() } })
+                             onChange: { v in liveEffect(ids) { $0.greenScreen?.threshold = v.rounded() } })
                     ParamRow(icon: .symbol("aqi.medium"), label: "Feather", value: k.feather, range: 0...100,
                              format: { "\(Int($0.rounded()))" }, onEditing: done,
-                             onChange: { v in liveEffect(c.id) { $0.greenScreen?.feather = v.rounded() } })
+                             onChange: { v in liveEffect(ids) { $0.greenScreen?.feather = v.rounded() } })
                 }
                 .opacity(k.on ? 1 : 0.5)
             }
         }
-        if let sh = c.dropShadow {
-            InspectorSection("Drop Shadow", menu: sectionMenu("Drop Shadow", source: c, targets: [c], apply: { $0.dropShadow = $1.dropShadow },
-                                                               remove: { effect(c.id) { $0.dropShadow = nil } }),
-                             accessory: AnyView(CaptionEye(on: sh.on) { effect(c.id) { $0.dropShadow?.on.toggle() } })) {
+        if let c = clips.first(where: { $0.dropShadow != nil }), let sh = c.dropShadow {
+            let have = clips.filter { $0.dropShadow != nil }
+            let ids = Set(have.map(\.id))
+            InspectorSection("Drop Shadow", menu: sectionMenu("Drop Shadow", source: have.count == 1 ? c : nil, targets: have, apply: { $0.dropShadow = $1.dropShadow },
+                                                               remove: { effect(ids) { $0.dropShadow = nil } }),
+                             accessory: AnyView(CaptionEye(on: sh.on) { effect(ids) { $0.dropShadow?.on.toggle() } })) {
                 Group {
-                    titleColorRow("Color", icon: "paintpalette", color: sh.color, dim: !sh.on) { col in liveEffect(c.id) { $0.dropShadow?.color = col } }
+                    titleColorRow("Color", icon: "paintpalette", color: sh.color, dim: !sh.on) { col in liveEffect(ids) { $0.dropShadow?.color = col } }
                     ParamRow(icon: .symbol("circle.lefthalf.filled"), label: "Opacity", value: sh.opacity * 100, range: 0...100,
                              format: { "\(Int($0.rounded()))%" }, onEditing: done,
-                             onChange: { v in liveEffect(c.id) { $0.dropShadow?.opacity = v.rounded() / 100 } })
+                             onChange: { v in liveEffect(ids) { $0.dropShadow?.opacity = v.rounded() / 100 } })
                     ParamRow(icon: .symbol("aqi.medium"), label: "Blur", value: sh.blur, range: 0...120,
                              format: { "\(Int($0.rounded()))" }, onEditing: done,
-                             onChange: { v in liveEffect(c.id) { $0.dropShadow?.blur = v.rounded() } })
+                             onChange: { v in liveEffect(ids) { $0.dropShadow?.blur = v.rounded() } })
                     ParamRow(icon: .symbol("arrow.down"), label: "Distance", value: sh.distance, range: 0...120,
                              format: { "\(Int($0.rounded()))" }, onEditing: done,
-                             onChange: { v in liveEffect(c.id) { $0.dropShadow?.distance = v.rounded() } })
+                             onChange: { v in liveEffect(ids) { $0.dropShadow?.distance = v.rounded() } })
                     // A shadow shows on what's under the clip: full frame, there's nothing.
                     if c.mask == nil, c.transform.map({ $0.scale >= 0.999 && $0.zoom == nil }) ?? true {
                         Text("Shows once the clip is smaller than the frame (Transform) or masked.")
@@ -552,15 +585,31 @@ struct InspectorView: View {
         func paste<V>(_ title: String, _ value: V?, _ which: [Clip], lacking: (Clip) -> Bool,
                       _ body: @escaping (inout Clip, V) -> Void) -> (String, () -> Void)? {
             guard let value, !which.isEmpty, several || which.contains(where: lacking) else { return nil }
-            return (title, each(which) { body(&$0, value) })
+            // The sections it brings, open and in view (Paste Grade: Color, Hue/Saturation and Levels).
+            let section = String(title.dropFirst("Paste ".count))
+            let opens = section == "Grade" ? ["Color", "Hue/Saturation", "Levels"] : [section]
+            let apply = each(which) { body(&$0, value) }
+            return (title, {
+                opens.forEach(InspectorSectionState.open)
+                apply()
+                reveal = opens[0]
+            })
         }
         let copiedGrade = model.copiedGrade.flatMap { $0.isEmpty ? nil : $0 }
+        /// Added open (however it was left last time there was one), then scrolled to.
+        func shown(_ title: String, _ f: (() -> Void)?) -> (() -> Void)? {
+            f.map { f in {
+                InspectorSectionState.open(title)
+                f()
+                reveal = title
+            } }
+        }
         return AddEffectButton(
-            grade: add(footage, lacking: { $0.grade == nil }) { $0.grade = ColorGrade() },
-            hueSaturation: add(footage, lacking: { $0.hueSaturation == nil }) { $0.hueSaturation = HueSaturation() }.map { f in { hueRange = .master; f() } },
-            levels: add(footage, lacking: { $0.levels == nil }) { $0.levels = LevelsAdjust() },
-            mask: add(targets, lacking: { $0.mask == nil }) { $0.mask = ClipMask() },
-            greenScreen: add(footage, lacking: { $0.greenScreen == nil }) { $0.greenScreen = ChromaKey() },
+            grade: shown("Color", add(footage, lacking: { $0.grade == nil }) { $0.grade = ColorGrade() }),
+            hueSaturation: shown("Hue/Saturation", add(footage, lacking: { $0.hueSaturation == nil }) { $0.hueSaturation = HueSaturation() }.map { f in { hueRange = .master; f() } }),
+            levels: shown("Levels", add(footage, lacking: { $0.levels == nil }) { $0.levels = LevelsAdjust() }),
+            mask: shown("Mask", add(targets, lacking: { $0.mask == nil }) { $0.mask = ClipMask() }),
+            greenScreen: shown("Green Screen", add(footage, lacking: { $0.greenScreen == nil }) { $0.greenScreen = ChromaKey() }),
             pastes: [paste("Paste Grade", copiedGrade, footage, lacking: { $0.grade == nil && $0.hueSaturation == nil && $0.levels == nil }) { c, v in
                          c.grade = v.color; c.hueSaturation = v.hueSaturation; c.levels = v.levels },
                      paste("Paste Hue/Saturation", model.sectionCopies["Hue/Saturation"]?.hueSaturation, footage,
@@ -710,23 +759,32 @@ struct InspectorView: View {
 
 
     /// Transitions on the cuts either side of a clip: In blends from the clip before, Out into the clip after.
-    @ViewBuilder private func transitionSection(_ c: Clip) -> some View {
+    /// The cuts into and out of the picked clips. With several, a change goes to every such cut (the first one's
+    /// settings shown); a clip with nothing touching it on that side is passed over.
+    @ViewBuilder private func transitionSection(_ clips: [Clip]) -> some View {
         let p = model.project
-        let before = p.previous(touching: c)
-        let after = p.next(touching: c)
-        if before != nil || after != nil {
-            let incoming = before != nil ? c : nil
-            let outgoing = after
-            let marked = incoming?.transitionIn != nil || outgoing?.transitionIn != nil
+        // Into each picked clip (from the clip before it), and into the clip after each.
+        let ins = clips.compactMap { c in p.previous(touching: c).map { (into: c, from: $0) } }
+        var seen = Set<UUID>()
+        let outs = clips.compactMap { c in p.next(touching: c).map { (into: $0, from: c) } }.filter { seen.insert($0.into.id).inserted }
+        if !ins.isEmpty || !outs.isEmpty {
+            let marked = ins.contains { $0.into.transitionIn != nil } || outs.contains { $0.into.transitionIn != nil }
             InspectorSection("Transitions", collapsedByDefault: true, marked: marked) {
-                if let clip = incoming, let a = before { transitionRows("In", into: clip, from: a) }
-                if let clip = outgoing { transitionRows("Out", into: clip, from: c) }
+                if let first = ins.first { transitionRows("In", cuts: ins, first: first) }
+                if let first = outs.first { transitionRows("Out", cuts: outs, first: first) }
+            }
+        } else if clips.count > 1 {
+            InspectorSection("Transitions", collapsedByDefault: true) {
+                Text("None of these clips meet another on their track.")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Theme.textFaint)
             }
         }
     }
 
-    @ViewBuilder private func transitionRows(_ label: String, into clip: Clip, from a: Clip) -> some View {
-        let t = clip.transitionIn
+    @ViewBuilder private func transitionRows(_ label: String, cuts: [(into: Clip, from: Clip)], first: (into: Clip, from: Clip)) -> some View {
+        let t = first.into.transitionIn
+        let ids = model.project.unlocked(Set(cuts.map(\.into.id)))
         HStack(spacing: 8) {
             Image(systemName: label == "In" ? "arrow.right.to.line" : "arrow.right.to.line.compact")
                 .font(.system(size: 11, weight: .medium))
@@ -737,30 +795,52 @@ struct InspectorView: View {
                 .foregroundStyle(Theme.text)
                 .frame(width: 52, alignment: .leading)
             MenuField(label: t?.kind.label ?? "None", height: 26) {
-                Button("None") { model.setTransition(into: clip.id, nil) }
+                Button("None") { model.setTransitions(into: ids) { $0 = nil } }
                 Divider()
                 ForEach(TransitionKind.allCases, id: \.self) { kind in
                     Button(kind.label) {
-                        var n = t ?? Transition()
-                        n.kind = kind
-                        model.setTransition(into: clip.id, n)
+                        // The first's length for all, or each keeps its own if it has one.
+                        let length = t?.duration
+                        model.setTransitions(into: ids) { tr in
+                            var n = tr ?? Transition()
+                            if let length, tr == nil { n.duration = length }
+                            n.kind = kind
+                            tr = n
+                        }
                     }
                 }
             }
         }
         .frame(height: 28)
         if let t {
-            let span = model.project.transitionSpan(from: a, into: clip)
+            let span = model.project.transitionSpan(from: first.from, into: first.into)
             let actual = span.map { $0.end - $0.start } ?? 0
             ParamRow(icon: .symbol("timer"), label: "Length", value: t.duration, range: 0.1...5,
                      format: { String(format: "%.2fs", $0) },
-                     onEditing: { if !$0 { model.commitLive() } },
+                     onEditing: { began in
+                         guard !began else { return }
+                         model.commitLive()
+                         model.makeRoomForTransitions(into: ids)
+                     },
                      onChange: { v in
                          model.live(autoCommit: false) { p in
-                             if let i = p.index(of: clip.id) { p.clips[i].transitionIn?.duration = (v * 100).rounded() / 100 }
+                             for i in p.clips.indices where ids.contains(p.clips[i].id) && p.clips[i].transitionIn != nil {
+                                 p.clips[i].transitionIn?.duration = (v * 100).rounded() / 100
+                             }
                          }
                      })
-            if actual < t.duration - 0.01 {
+            let short = cuts.count > 1 ? cuts.filter { cut in
+                guard let d = cut.into.transitionIn?.duration else { return false }
+                let got = model.project.transitionSpan(from: cut.from, into: cut.into).map { $0.end - $0.start } ?? 0
+                return got < d - 0.01
+            }.count : 0
+            if short > 0 {
+                Text("\(short) of these \(short == 1 ? "is" : "are") shorter: no more media beyond the cut.")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Theme.textFaint)
+                    .padding(.leading, 26)
+            }
+            if cuts.count == 1, actual < t.duration - 0.01 {
                 Text(actual > 0 ? String(format: "Shortened to %.2fs: no more media beyond the cut.", actual)
                                 : "Needs media beyond the cut to blend; try Dip to Black.")
                     .font(.system(size: 10))
@@ -1106,6 +1186,13 @@ struct SectionMenu {
     var isEmpty: Bool { !copyable && !resettable && remove == nil }
 }
 
+/// Whether each section was left folded, kept by its title.
+enum InspectorSectionState {
+    static func key(_ title: String) -> String { "inspector.collapsed.\(title)" }
+    /// Opened, for a section that's about to appear (an effect just added).
+    static func open(_ title: String) { UserDefaults.standard.set(false, forKey: key(title)) }
+}
+
 private struct InspectorSection<Content: View>: View {
     let title: String
     let action: (String, () -> Void)?
@@ -1183,6 +1270,8 @@ private struct InspectorSection<Content: View>: View {
         // Nothing of it shows past its own edges as it opens or closes (a tall section's content never slides over
         // the ones above).
         .clipped()
+        // Found by its title, to scroll to when it's just been added.
+        .id(title)
         .contentShape(Rectangle())
         .onHover { inside = $0 }
     }

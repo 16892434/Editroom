@@ -1554,6 +1554,112 @@ enum SelfTest {
             log("EFFECTS \(effectsOK ? "OK" : "FAIL") key=\(keyOK) mask=\(maskOK) (\(maskDetail)) feather=\(featherOK) (\([pixel(feathered, 48, 50).a, pixel(feathered, 51, 50).a, pixel(feathered, 100, 50).a, pixel(atEdge, 51, 50).a].map { String(format: "%.2f", $0) }.joined(separator: " "))) shadow=\(shadowOK) (under a=\(String(format: "%.2f", under.a))) off=\(offOK) opens=\(opens) hueSatLevels=\(colorOK)")
             ok = ok && effectsOK
         }
+        // Speed on several clips of a track at once, with Sticky Edges on (Reset in Playback): each grows back to its
+        // footage's length and the clips after it move along; none ends up over another.
+        do {
+            var p = Project()
+            let v = p.videoTracks[0].id
+            var clips: [Clip] = []
+            var t = 0.0
+            for _ in 0..<4 {
+                var c = Clip(trackID: v, kind: .video, assetID: UUID(), start: t, duration: 1)
+                c.speed = 4
+                clips.append(c)
+                t += 1
+            }
+            p.clips = clips
+            var q = p
+            q.retime(ids: Set(clips.map(\.id)), sticky: true) { $0.speed = 1 }
+            let track = q.clips.filter { $0.trackID == v }.sorted { $0.start < $1.start }
+            let noOverlap = zip(track, track.dropFirst()).allSatisfy { $0.end <= $1.start + 1e-6 }
+            let grew = track.allSatisfy { abs($0.duration - 4) < 0.01 }
+            log("SPEED MANY STICKY \(noOverlap && grew ? "OK" : "FAIL") noOverlap=\(noOverlap) grew=\(grew) \(track.map { String(format: "%.1f-%.1f", $0.start, $0.end) })")
+            ok = ok && noOverlap && grew
+            // Linked video and sound, different speeds, only some picked, sticky on or off.
+            var bad: [String] = []
+            for sticky in [true, false] {
+                for picks in [[2, 3], [1, 3], [0, 1, 2, 3, 4, 5], [3, 4, 5], [2]] {
+                    var r = Project()
+                    let rv = r.videoTracks[0].id, ra = r.audioTracks[0].id
+                    var all: [Clip] = []
+                    var at = 0.0
+                    for k in 0..<6 {
+                        let link = UUID(), asset = UUID(), speed = [1, 6, 4, 2, 6, 1.5][k], length = [0.8, 0.8, 1.2, 2.5, 0.9, 3][k]
+                        var cv = Clip(trackID: rv, kind: .video, assetID: asset, start: at, duration: length, linkID: link)
+                        var ca = Clip(trackID: ra, kind: .audio, assetID: asset, start: at, duration: length, linkID: link)
+                        cv.speed = speed; ca.speed = speed
+                        all += [cv, ca]
+                        at += length
+                    }
+                    r.clips = all
+                    let videos = all.filter { $0.kind == .video }
+                    let picked = r.linked(Set(picks.map { videos[$0].id }))
+                    r.retime(ids: picked, sticky: sticky) { $0.speed = 1; $0.ramp = nil }
+                    for tr in [rv, ra] {
+                        let lane = r.clips.filter { $0.trackID == tr }.sorted { $0.start < $1.start }
+                        if !zip(lane, lane.dropFirst()).allSatisfy({ $0.end <= $1.start + 1e-6 }) {
+                            bad.append("sticky=\(sticky) picks=\(picks) " + lane.map { String(format: "%.2f-%.2f", $0.start, $0.end) }.joined(separator: " "))
+                        }
+                    }
+                }
+            }
+            log("SPEED MIXED \(bad.isEmpty ? "OK" : "FAIL") \(bad.prefix(3).joined(separator: " | "))")
+            ok = ok && bad.isEmpty
+        }
+        // Transitions on several cuts at once: a dissolve into each of two picked clips that follow another, one undo step.
+        do {
+            var p = Project()
+            let v = p.videoTracks[0].id
+            let a = Clip(trackID: v, kind: .solid, start: 0, duration: 2), b = Clip(trackID: v, kind: .solid, start: 2, duration: 2)
+            let c = Clip(trackID: v, kind: .solid, start: 4, duration: 2)
+            p.clips = [a, b, c]
+            let m = EditorModel()
+            m.load(p, url: nil)
+            m.setTransitions(into: [b.id, c.id]) { $0 = Transition() }
+            let both = m.project.clip(b.id)?.transitionIn != nil && m.project.clip(c.id)?.transitionIn != nil && m.project.clip(a.id)?.transitionIn == nil
+            m.undo()
+            let undone = m.project.clip(b.id)?.transitionIn == nil && m.project.clip(c.id)?.transitionIn == nil
+            log("TRANSITIONS MANY \(both && undone ? "OK" : "FAIL") both=\(both) undo=\(undone)")
+            ok = ok && both && undone
+        }
+        // A dissolve between clips with no spare footage trims the start of the one coming in (and its sound) and
+        // closes the gap after it; a speed change never takes a clip past the end of its file.
+        do {
+            var p = Project()
+            let v = p.videoTracks[0].id, au = p.audioTracks[0].id
+            let file = MediaAsset(path: "/tmp/Room.mov", name: "Room.mov", kind: .video, duration: 4, width: 1920, height: 1080, fps: 30, hasAudio: true)
+            p.assets = [file]
+            var all: [Clip] = []
+            for k in 0..<3 {
+                let link = UUID()
+                all.append(Clip(trackID: v, kind: .video, assetID: file.id, start: Double(k) * 4, duration: 4, linkID: link))
+                all.append(Clip(trackID: au, kind: .audio, assetID: file.id, start: Double(k) * 4, duration: 4, linkID: link))
+            }
+            p.clips = all
+            let m = EditorModel()
+            m.load(p, url: nil)
+            let b = all[2], c = all[4]
+            m.setTransitions(into: [b.id, c.id]) { $0 = Transition() }
+            let want = Transition().duration
+            let q = m.project
+            let bv = q.clip(b.id)!, bs = q.clip(all[3].id)!, cv = q.clip(c.id)!
+            let trimmed = abs(bv.sourceStart - want) < 0.02 && abs(bs.sourceStart - want) < 0.02 && abs(bv.duration - (4 - want)) < 0.02
+            let closed = abs(bv.start - 4) < 1e-6 && abs(cv.start - bv.end) < 0.02 && abs(q.clip(all[5].id)!.start - cv.start) < 1e-6
+            let full = [b, c].allSatisfy { id in q.transitionSpan(from: q.previous(touching: q.clip(id.id)!)!, into: q.clip(id.id)!).map { $0.end - $0.start >= want - 0.02 } ?? false }
+            m.undo()
+            let undone = m.project.clips == all
+            var r = p
+            for i in r.clips.indices where r.clips[i].linkID == all[0].linkID { r.clips[i].sourceStart = 1 }
+            r.retime(ids: [all[0].id, all[1].id], sticky: false) { $0.speed = 1 }
+            let fits = r.clips.filter { $0.linkID == all[0].linkID }.allSatisfy { $0.sourceStart + $0.sourceLength <= 4 + 1e-3 && abs($0.duration - 3) < 0.02 }
+            var s2 = p
+            for i in s2.clips.indices where s2.clips[i].linkID == all[0].linkID { s2.clips[i].speed = 1 }
+            s2.retime(ids: [all[0].id, all[1].id], sticky: true) { $0.speed = 0.5 }
+            let slowed = s2.clip(all[0].id).map { abs($0.duration - 8) < 0.02 } ?? false
+            let pass = trimmed && closed && full && undone && fits && slowed
+            log("TRANSITION ROOM \(pass ? "OK" : "FAIL") trimmed=\(trimmed) closed=\(closed) full=\(full) undo=\(undone) fits=\(fits) slowed=\(slowed)")
+            ok = ok && pass
+        }
         // Copy and paste properties: a video's transform, Color, Levels, Mask and fade, and its sound's volume, onto two
         // other videos with their sound (one undo step, speed left as it was); Reset All keeps the effects at their
         // starting values; Remove All Effects takes them off.

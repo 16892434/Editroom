@@ -2652,10 +2652,29 @@ final class EditorModel: ObservableObject {
     }
 
     /// Sets (or with nil removes) the transition into a clip from the one before it.
+    /// A change to the transition into each of several clips (unlocked ones), as one step.
+    func setTransitions(into ids: Set<UUID>, _ change: @escaping (inout Transition?) -> Void) {
+        let ids = project.unlocked(ids)
+        mutate { p in
+            for i in p.clips.indices where ids.contains(p.clips[i].id) { change(&p.clips[i].transitionIn) }
+            p.makeRoomForTransitions(into: ids)
+        }
+    }
+
     func setTransition(into id: UUID, _ transition: Transition?) {
         mutate { p in
             if let i = p.index(of: id) { p.clips[i].transitionIn = transition }
+            p.makeRoomForTransitions(into: [id])
         }
+    }
+
+    /// After a transition's length is dragged: room made for it where there isn't enough footage.
+    func makeRoomForTransitions(into ids: Set<UUID>) {
+        let ids = project.unlocked(ids)
+        var p = project
+        p.makeRoomForTransitions(into: ids)
+        guard p != project else { return }
+        mutate { $0.makeRoomForTransitions(into: ids) }
     }
 
     /// Puts a dissolve on the cut nearest the playhead, looking at selected clips first.

@@ -809,6 +809,10 @@ extension Project {
                 if ids.contains(c.id), c.playsSource {
                     let before = c.duration
                     c.retime(snap: snapFrame, minimum: 1 / fps, change)
+                    // Never past the end of its footage (a ramp left behind could have reached it).
+                    if let limit = sourceLimit(c), !c.isRamped, c.sourceStart + c.sourceLength > limit + 1e-6 {
+                        c.duration = max(snapFrame(c.timelineSpan(from: c.sourceStart, to: limit)), 1 / fps)
+                    }
                     c.start += shift
                     shift += c.duration - before
                 } else if ids.contains(c.id) {
@@ -838,19 +842,24 @@ extension Project {
             guard abs(shift) > 1e-9 else { continue }
             // Only the next clip along can be touching or run into; ones further on are reached through it.
             guard !isLocked(q.track) else { continue }
-            let after = clips.filter { $0.trackID == q.track && edited[$0.id] == nil && $0.start >= q.oldEnd - touch }
-            guard let nearest = after.map(\.start).min() else { continue }
-            for c in after where c.start <= nearest + 1e-9 && out[c.id] == nil {
+            // The next clip along, edited ones included: an edited clip next in line carries itself (and what's
+            // after it rides with its own end), so nothing is reached past it.
+            let following = clips.filter { $0.trackID == q.track && $0.start >= q.oldEnd - touch }
+            guard let nearest = following.map(\.start).min() else { continue }
+            if following.contains(where: { edited[$0.id] != nil && $0.start <= nearest + 1e-9 }) { continue }
+            for c in following where edited[c.id] == nil && c.start <= nearest + 1e-9 {
                 let touching = abs(c.start - q.oldEnd) <= touch
                 let runInto = shift > 0 && c.start < q.newEnd - 1e-9
                 guard touching || runInto else { continue }
                 let s = q.newEnd - c.start
-                for id in linked([c.id]) where edited[id] == nil && out[id] == nil {
+                for id in linked([c.id]) where edited[id] == nil {
                     guard var m = clip(id) else { continue }
-                    let oldEnd = m.end
+                    // Pushed by more than one edit: the one that moves it furthest.
+                    if let already = out[id], already.start >= m.start + s - 1e-9 { continue }
+                    let oldEnd = out[id]?.end ?? m.end
                     m.start += s
                     out[id] = m
-                    queue.append((m.trackID, oldEnd, m.end))
+                    queue.append((m.trackID, clip(id)?.end ?? oldEnd, m.end))
                 }
             }
         }
@@ -914,6 +923,31 @@ extension Project {
         let d = max(head, tail)
         guard d >= frame else { return nil }
         return head >= tail ? (cut - d, cut, true) : (cut, cut + d, false)
+    }
+
+    /// Final Cut's way of making room: a dissolve into a clip that has too little unused footage on either side of the
+    /// cut trims that much off the start of the clip coming in (and its sound), and everything after it on those tracks
+    /// moves up to close the gap, so the transition uses real footage and the edit gets that much shorter.
+    mutating func makeRoomForTransitions(into ids: Set<UUID>) {
+        let frame = 1 / fps
+        // Latest first, so closing one gap never moves a cut not yet looked at.
+        for id in ids.sorted(by: { (clip($0)?.start ?? 0) > (clip($1)?.start ?? 0) }) {
+            guard let b = clip(id), let t = b.transitionIn, t.kind != .dipToBlack, b.playsSource, !b.isRamped,
+                  !isLocked(b.trackID), let a = previous(touching: b) else { continue }
+            let want = min(t.duration, a.duration, b.duration - frame)
+            let head = headRoom(b)
+            guard want > max(head, tailRoom(a)) + 1e-6 else { continue }
+            let need = snapFrame(want - head)
+            guard need > 1e-9, b.duration - need >= frame else { continue }
+            let group = linked([b.id])
+            let oldEnd = b.end
+            for i in clips.indices where group.contains(clips[i].id) && clips[i].playsSource && !clips[i].isRamped {
+                clips[i].sourceStart += need * clips[i].speed
+                clips[i].duration -= need
+                clips[i].clampFades()
+            }
+            _ = pullLeft(on: b.trackID, from: oldEnd, by: need)
+        }
     }
 
     /// How transitions on either side of a clip change the way it's drawn.
