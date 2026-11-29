@@ -233,6 +233,10 @@ enum CompositionBuilder {
                     guard let r = rolls.firstIndex(where: { $0.cursor <= at }),
                           insert(clip, source: src, range: sourceRange, into: rolls[r].track, cursor: &rolls[r].cursor) else { continue }
                     let p = rolls[r].params
+                    // Its volume is set up to its scheduled end (a crossfade's included) even where its media runs out
+                    // sooner, and two ramps may never overlap on one track (AVFoundation throws, issue #22): the next
+                    // sound starts on this track no earlier.
+                    rolls[r].cursor = CMTimeMaximum(rolls[r].cursor, time(clip.end))
                     hash(clip, media: media, into: &hasher)
                     hasher.combine(x)
 
@@ -249,8 +253,10 @@ enum CompositionBuilder {
                         func inFade(_ t: Double) -> Bool {
                             [x.fadeIn, x.fadeOut].contains { f in f.map { t >= $0.start - 1e-6 && t < $0.end } ?? false }
                         }
-                        while t0 < clip.end - 1e-6 {
-                            let t1 = min(clip.end, t0 + (inFade(t0) ? 1.0 / 60 : 0.05))
+                        while t0 < clip.end - 1e-4 {
+                            // The last piece takes in any sliver left, so none is too short to be a time range.
+                            var t1 = min(clip.end, t0 + (inFade(t0) ? 1.0 / 60 : 0.05))
+                            if clip.end - t1 < 1e-4 { t1 = clip.end }
                             p.setVolumeRamp(fromStartVolume: level(t0), toEndVolume: level(t1), timeRange: CMTimeRange(start: time(t0), end: time(t1)))
                             t0 = t1
                         }

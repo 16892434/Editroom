@@ -381,6 +381,28 @@ enum SelfTest {
             ok = ok && pass
             ok = await export(p, media, s, to: outDir.appendingPathComponent("crossfade.wav")) && ok
         }
+        // Issue #22: a dissolve put in without making room (as set_transition did), where the outgoing sound is to play
+        // on past the cut but its file's sound ends there. Its fade and the incoming one's must not overlap on one track.
+        do {
+            var p = Project()
+            var file = video
+            file.duration += 0.036
+            p.assets = [file]
+            p.fps = 29.97
+            let v = p.videoTracks[0].id, au = p.audioTracks[0].id
+            let la = UUID(), lb = UUID()
+            let start = video.duration - 2.9
+            var vb = Clip(trackID: v, kind: .video, assetID: file.id, start: 2.9, duration: 3, linkID: lb)
+            vb.transitionIn = Transition(kind: .dissolve, duration: 0.8)
+            p.clips = [Clip(trackID: v, kind: .video, assetID: file.id, start: 0, duration: 2.9, sourceStart: start, linkID: la),
+                       Clip(trackID: au, kind: .audio, assetID: file.id, start: 0, duration: 2.9, sourceStart: start, linkID: la),
+                       vb, Clip(trackID: au, kind: .audio, assetID: file.id, start: 2.9, duration: 3, linkID: lb)]
+            let built = CompositionBuilder.build(project: p, media: media, renderSize: CGSize(width: 16, height: 16), includeVideo: false, includeAudio: true)
+            let rolls = built?.audioTracks[au]?.count ?? 0
+            let pass = built != nil && rolls == 2
+            log("TRANSITION SHORT HANDLES \(pass ? "OK" : "FAIL") built=\(built != nil) rolls=\(rolls)")
+            ok = ok && pass
+        }
         // Speed change on several clips: they stay butted together, and untouched clips are pushed, never overlapped.
         do {
             var p = Project()
