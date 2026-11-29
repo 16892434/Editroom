@@ -473,11 +473,11 @@ struct InspectorView: View {
             let ids = Set(have.map(\.id))
             InspectorSection("Levels", menu: sectionMenu("Levels", source: have.count == 1 ? c : nil, targets: have, apply: { $0.levels = $1.levels },
                                                           resettable: true,
-                                                          reset: lv.isNeutral ? nil : { effect(ids) { $0.levels?.black = 0; $0.levels?.white = 255 } },
+                                                          reset: lv.isNeutral ? nil : { effect(ids) { $0.levels?.black = 0; $0.levels?.white = 255; $0.levels?.midtones = nil } },
                                                           remove: { effect(ids) { $0.levels = nil } }),
                              accessory: AnyView(CaptionEye(on: lv.on) { effect(ids) { $0.levels?.on.toggle() } })) {
                 Group {
-                    LevelsHistogram(model: model, clip: c, black: lv.black, white: lv.white,
+                    LevelsHistogram(model: model, clip: c, black: lv.black, white: lv.white, mid: lv.midPoint,
                                     onChange: { black, white in
                                         liveEffect(ids) { clip in
                                             let top = clip.levels?.white ?? 255, bottom = clip.levels?.black ?? 0
@@ -485,13 +485,29 @@ struct InspectorView: View {
                                             if let white { clip.levels?.white = max(white, bottom + 1) }
                                         }
                                     },
+                                    onMid: { x in
+                                        // Read against the clip shown; every picked clip gets the same midtones.
+                                        let g = lv.midtones(at: x.rounded())
+                                        liveEffect(ids) { $0.levels?.midtones = g }
+                                    },
                                     onEnd: { done(false) })
                     ParamRow(icon: .symbol("circle.lefthalf.filled"), label: "Black", value: lv.black, range: 0...254,
                              format: { "\(Int($0.rounded()))" }, onEditing: done,
-                             onChange: { v in liveEffect(ids) { clip in let top = clip.levels?.white ?? 255; clip.levels?.black = min(v.rounded(), top - 1) } })
+                             onChange: { v in liveEffect(ids) { clip in let top = clip.levels?.white ?? 255; clip.levels?.black = min(v.rounded(), top - 1) } },
+                             labelWidth: 66)
+                    // Where the middle line is, on the same 0...255 scale as Black and White: halfway leaves the midtones,
+                    // nearer black brightens them, nearer white darkens them. It keeps a little inside both.
+                    ParamRow(icon: .symbol("circle.bottomhalf.filled"), label: "Midtones", value: lv.midPoint, range: lv.midRange,
+                             format: { "\(Int($0.rounded()))" }, onEditing: done,
+                             onChange: { v in
+                                 let g = lv.midtones(at: v.rounded())
+                                 liveEffect(ids) { $0.levels?.midtones = g }
+                             },
+                             labelWidth: 66)
                     ParamRow(icon: .symbol("sun.max"), label: "White", value: lv.white, range: 1...255,
                              format: { "\(Int($0.rounded()))" }, onEditing: done,
-                             onChange: { v in liveEffect(ids) { clip in let bottom = clip.levels?.black ?? 0; clip.levels?.white = max(v.rounded(), bottom + 1) } })
+                             onChange: { v in liveEffect(ids) { clip in let bottom = clip.levels?.black ?? 0; clip.levels?.white = max(v.rounded(), bottom + 1) } },
+                             labelWidth: 66)
                 }
                 .opacity(lv.on ? 1 : 0.5)
             }
@@ -1666,12 +1682,16 @@ private struct LevelsHistogram: View {
     let clip: Clip
     let black: Double
     let white: Double
+    /// The middle (grey) line, 0...255: where the input that comes out mid-grey is.
+    var mid: Double = 127.5
     /// A line dragged: the new black point or white point (the other nil), 0...255.
     var onChange: (Double?, Double?) -> Void = { _, _ in }
+    /// The middle line dragged to here, 0...255.
+    var onMid: (Double) -> Void = { _ in }
     var onEnd: () -> Void = {}
     @ObservedObject private var store = Histograms.shared
-    /// The line being dragged: true for black, false for white.
-    @State private var grabbed: Bool?
+    /// The line being dragged: 0 black, 1 white, 2 the middle.
+    @State private var grabbed: Int?
     /// A drag that started away from both lines: it moves neither.
     @State private var missed = false
 
@@ -1703,6 +1723,9 @@ private struct LevelsHistogram: View {
             ctx.fill(Path(CGRect(x: wx, y: 0, width: w - wx, height: h)), with: .color(.black.opacity(0.4)))
             ctx.fill(Path(CGRect(x: bx - 0.5, y: 0, width: 1, height: h)), with: .color(Theme.textDim))
             ctx.fill(Path(CGRect(x: wx - 0.5, y: 0, width: 1, height: h)), with: .color(Theme.textDim))
+            // The middle line, fainter: it's between the two.
+            let mx = w * CGFloat(mid / 255)
+            ctx.fill(Path(CGRect(x: mx - 0.5, y: 0, width: 1, height: h)), with: .color(Theme.textDim.opacity(0.55)))
         }
         .frame(height: 64)
         .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.field))
@@ -1712,10 +1735,10 @@ private struct LevelsHistogram: View {
                 Color.clear
                     .contentShape(Rectangle())
                 // The resize cursor on each line.
-                ForEach([black, white].indices, id: \.self) { i in
+                ForEach(0..<3, id: \.self) { i in
                     LineHoverStrip()
                         .frame(height: geo.size.height)
-                        .position(x: geo.size.width * CGFloat([black, white][i] / 255), y: geo.size.height / 2)
+                        .position(x: geo.size.width * CGFloat([black, white, mid][i] / 255), y: geo.size.height / 2)
                 }
             }
                 .gesture(DragGesture(minimumDistance: 0)
@@ -1729,8 +1752,13 @@ private struct LevelsHistogram: View {
                         }
                         // Held through the drag, even off the line.
                         NSCursor.resizeLeftRight.set()
-                        let v = (min(max(g.location.x / w, 0), 1) * 255).rounded()
-                        if grabbed == true { onChange(min(v, 254), nil) } else { onChange(nil, max(v, 1)) }
+                        let exact = min(max(g.location.x / w, 0), 1) * 255
+                        let v = exact.rounded()
+                        switch grabbed {
+                        case 0: onChange(min(v, 254), nil)
+                        case 1: onChange(nil, max(v, 1))
+                        default: onMid(exact)
+                        }
                     }
                     .onEnded { _ in
                         if grabbed != nil { onEnd() }
@@ -1741,11 +1769,12 @@ private struct LevelsHistogram: View {
         .task(id: frameKey.key) { await load() }
     }
 
-    /// The line within a few points of `x`: true for black, false for white (the nearer when both are).
-    private func line(near x: CGFloat, width w: CGFloat) -> Bool? {
-        let db = abs(x - w * black / 255), dw = abs(x - w * white / 255)
-        guard min(db, dw) <= 6 else { return nil }
-        return db <= dw
+    /// The line within a few points of `x`: 0 black, 1 white, 2 the middle (the nearest when more than one is; black or
+    /// white over the middle when they're level).
+    private func line(near x: CGFloat, width w: CGFloat) -> Int? {
+        let d = [black, white, mid].map { abs(x - w * $0 / 255) }
+        guard let i = d.indices.min(by: { d[$0] < d[$1] }), d[i] <= 6 else { return nil }
+        return i
     }
 
 

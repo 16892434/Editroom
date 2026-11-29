@@ -381,6 +381,36 @@ enum SelfTest {
             ok = ok && pass
             ok = await export(p, media, s, to: outDir.appendingPathComponent("crossfade.wav")) && ok
         }
+        // Levels' midtones, as Photoshop's middle value: 2 lifts a mid grey (x^(1/2)), black and white stay; the middle
+        // line sits where the input that comes out mid-grey is, and dragging it there gives the value back; projects
+        // from before it read as 1.
+        do {
+            var lv = LevelsAdjust()
+            lv.midtones = 2
+            let n = ClipEffects.adjustDimension
+            let table = ClipEffects.adjustTable(hueSaturation: nil, levels: lv).map { d in d.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) } } ?? []
+            func at(_ i: Int) -> Double { table.isEmpty ? -1 : Double(table[((i * n + i) * n + i) * 4]) }
+            let x = Double(n / 2) / Double(n - 1)
+            let lifted = abs(at(n / 2) - pow(x, 0.5)) < 0.002 && at(0) < 0.001 && at(n - 1) > 0.999
+            var narrowed = LevelsAdjust(); narrowed.black = 20; narrowed.white = 220; narrowed.midtones = 0.6
+            let line = abs((narrowed.midtones(at: narrowed.midPoint) ?? 1) - 0.6) < 0.001
+            let old = (try? JSONDecoder().decode(LevelsAdjust.self, from: Data(#"{"on":true,"black":10,"white":240}"#.utf8))).map { $0.gamma == 1 } ?? false
+            let neutral = LevelsAdjust().isNeutral && !lv.isNeutral
+            // Shown on the 0...255 scale as where the line is: halfway is neutral, a quarter of the way brightens (about
+            // gamma 2), and it stops 2 short of black and white.
+            var shown = LevelsAdjust()
+            let middle = abs(shown.midPoint - 127.5) < 0.01 && shown.midtones(at: 128) == nil
+            shown.midtones = shown.midtones(at: 64)
+            let slider = middle && abs(shown.gamma - 1.994) < 0.01 && abs(shown.midPoint - 64) < 0.01
+            var wide = LevelsAdjust(); wide.black = 30; wide.white = 200
+            wide.midtones = wide.midtones(at: 0)
+            let low = abs(wide.midPoint - 32) < 0.01
+            wide.midtones = wide.midtones(at: 255)
+            let reach = low && abs(wide.midPoint - 198) < 0.01
+            let pass = lifted && line && old && neutral && slider && reach
+            log("LEVELS MIDTONES \(pass ? "OK" : "FAIL") lifted=\(lifted) (\(String(format: "%.3f", at(n / 2))) want \(String(format: "%.3f", pow(x, 0.5)))) line=\(line) old=\(old) neutral=\(neutral) slider=\(slider) reach=\(reach)")
+            ok = ok && pass
+        }
         // Issue #23: a .cube as DJI writes it (a tab after LUT_3D_SIZE, comments and a blank line first, no TITLE), one
         // with tabs between the numbers and a comment after a row, and one in Latin-1 all read; a broken one doesn't.
         do {

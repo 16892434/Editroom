@@ -46,7 +46,8 @@ enum ClipEffects {
                     if let hs { c = adjust(c, hs) }
                     if let lv {
                         let lo = lv.black / 255, hi = max(lo + 1 / 255, lv.white / 255)
-                        func level(_ v: Double) -> Double { min(1, max(0, (v - lo) / (hi - lo))) }
+                        let power = 1 / lv.gamma
+                        func level(_ v: Double) -> Double { pow(min(1, max(0, (v - lo) / (hi - lo))), power) }
                         c = (level(c.0), level(c.1), level(c.2))
                     }
                     let i = ((b * n + g) * n + r) * 4

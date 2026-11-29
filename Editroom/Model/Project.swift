@@ -341,7 +341,31 @@ struct LevelsAdjust: Codable, Hashable {
     var on = true
     var black = 0.0
     var white = 255.0
-    var isNeutral: Bool { black <= 0 && white >= 255 }
+    /// Photoshop's middle (gamma) point: above 1 lifts the midtones, below darkens them; black and white stay put.
+    /// Optional so projects from before it read as 1.
+    var midtones: Double?
+    var gamma: Double { min(max(midtones ?? 1, Self.midtoneRange.lowerBound), Self.midtoneRange.upperBound) }
+    /// Photoshop's gamma range, as far as it's ever taken.
+    static let midtoneRange = 0.01...9.99
+    var isNeutral: Bool { black <= 0 && white >= 255 && abs(gamma - 1) < 0.005 }
+
+    /// Where the middle line sits on the 0...255 scale, the Midtones value shown: the input that comes out mid-grey, as
+    /// Photoshop draws it. Halfway between black and white leaves the midtones as they are; nearer black brightens.
+    var midPoint: Double { black + (white - black) * pow(0.5, gamma) }
+    /// How near black or white the middle line may go.
+    var midRange: ClosedRange<Double> {
+        let gap = min(2, (white - black) / 4)
+        return (black + gap)...(white - gap)
+    }
+    /// The midtones (gamma) that put the middle line at `x` (0...255), kept a little inside black and white; nil when
+    /// that's the middle, which leaves them as they are.
+    func midtones(at x: Double) -> Double? {
+        let r = midRange
+        let x = min(max(x, r.lowerBound), r.upperBound)
+        if abs(x - (black + white) / 2) <= 0.5 { return nil }
+        let u = (x - black) / max(white - black, 1e-6)
+        return min(max(log(u) / log(0.5), Self.midtoneRange.lowerBound), Self.midtoneRange.upperBound)
+    }
 }
 
 /// Green screen (or blue): that colour taken out of the picture. `threshold` (0-100) is how much of it goes,
