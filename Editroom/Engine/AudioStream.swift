@@ -27,8 +27,8 @@ final class AudioStream: @unchecked Sendable {
     /// One audio track's sound: its own renderer, and what's queued on it.
     private final class Lane {
         var renderer = AVSampleBufferAudioRenderer()
-        /// Its sound in the composition.
-        var track: CMPersistentTrackID
+        /// Its sound in the composition: one track, or more where sounds overlap under a transition.
+        var tracks: [CMPersistentTrackID]
         /// The rate its sound is read at: its own (most of its clips'), so the reader doesn't resample.
         /// AVFoundation's resampling can come out a few samples early or late from one reader to the
         /// next, which would be heard where one takes over from another; the renderer resamples instead,
@@ -41,8 +41,8 @@ final class AudioStream: @unchecked Sendable {
         /// edit made meanwhile still reaches it.
         var held: (buffer: CMSampleBuffer, render: CMTime, media: CMTime, length: CMTime)?
 
-        init(track: CMPersistentTrackID, rate: Double) {
-            self.track = track
+        init(tracks: [CMPersistentTrackID], rate: Double) {
+            self.tracks = tracks
             self.rate = rate
         }
     }
@@ -157,13 +157,13 @@ final class AudioStream: @unchecked Sendable {
     /// The edit's sound changed (nil: it has none). `tracks` gives each timeline track's sound in the
     /// composition and the rate to read it at. Playing, the next sound queued is the new edit's.
     func load(_ composition: AVComposition?, mix: AVAudioMix?, duration: Double,
-              tracks: [UUID: (track: CMPersistentTrackID, rate: Double)]) {
+              tracks: [UUID: (tracks: [CMPersistentTrackID], rate: Double)]) {
         let mix = mix?.copy() as? AVAudioMix
         queue.async {
             self.composition = composition
             self.mix = mix
             self.duration = CompositionBuilder.time(duration)
-            let tracks = composition == nil ? tracks.mapValues { _ in (track: kCMPersistentTrackID_Invalid, rate: 48000.0) } : tracks
+            let tracks = composition == nil ? tracks.mapValues { _ in (tracks: [CMPersistentTrackID](), rate: 48000.0) } : tracks
             self.wanted = Set(tracks.keys)
             // A track gone: its renderer goes, but only once stopped. Adding or taking out a renderer while the
             // synchronizer plays interrupts every track's sound for a moment, so meanwhile it's just silent.
@@ -175,13 +175,13 @@ final class AudioStream: @unchecked Sendable {
             }
             for (id, t) in tracks {
                 if let lane = self.lanes[id] {
-                    lane.track = t.track
+                    lane.tracks = t.tracks
                     lane.rate = t.rate
                     // A track with no sound now (its clips moved to another): nothing queued, nothing read.
-                    if t.track == kCMPersistentTrackID_Invalid { self.silence(lane); continue }
+                    if t.tracks.isEmpty { self.silence(lane); continue }
                     if self.playing { self.continueWithNewSound(lane) }
                 } else {
-                    let lane = Lane(track: t.track, rate: t.rate)
+                    let lane = Lane(tracks: t.tracks, rate: t.rate)
                     lane.renderer.volume = self.audible[id] == false ? 0 : 1
                     self.synchronizer.addRenderer(lane.renderer)
                     self.lanes[id] = lane
@@ -308,7 +308,9 @@ final class AudioStream: @unchecked Sendable {
 
     /// A reader of a lane's sound from timeline time `start`, to the loop's end or the edit's.
     private func makeFeed(_ lane: Lane, from start: CMTime, offset: CMTime) -> Feed? {
-        guard let composition, let track = composition.track(withTrackID: lane.track) else { return nil }
+        guard let composition else { return nil }
+        let tracks = lane.tracks.compactMap { composition.track(withTrackID: $0) }
+        guard !tracks.isEmpty else { return nil }
         var start = start
         var offset = offset
         if let loop, start >= loop.end - CMTime(seconds: 1 / lane.rate, preferredTimescale: 96000) {
@@ -321,9 +323,9 @@ final class AudioStream: @unchecked Sendable {
         // Read on a little past a loop's end and cut there here: a reader's last moments before the end
         // of what it's asked for come out slightly differently, which would differ from a join's.
         let readEnd = min(duration, end + Self.lead)
-        let output = AVAssetReaderAudioMixOutput(audioTracks: [track], audioSettings: Self.settings(rate: lane.rate))
+        let output = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: Self.settings(rate: lane.rate))
         let own = AVMutableAudioMix()
-        own.inputParameters = mix?.inputParameters.filter { $0.trackID == lane.track } ?? []
+        own.inputParameters = mix?.inputParameters.filter { lane.tracks.contains($0.trackID) } ?? []
         output.audioMix = own
         output.audioTimePitchAlgorithm = .spectral
         // Queued buffers stay with the renderer while the reader reads on, so each gets its own copy.

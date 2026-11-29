@@ -1394,6 +1394,35 @@ final class TimelineCanvas: NSView {
             ctx.strokePath()
         }
 
+        // The same transition on the sound it crossfades: a fainter copy over the same stretch, nothing to grab.
+        for b in project.clips where b.kind == .audio && !lifted.contains(b.id) {
+            guard project.audioCrossfade(b).fadeIn != nil, let band = rect(for: b),
+                  let v = project.clips.first(where: { $0.kind == .video && $0.linkID != nil && $0.linkID == b.linkID }),
+                  let a = project.previous(touching: v), let span = project.transitionSpan(from: a, into: v) else { continue }
+            let r = CGRect(x: x(span.start), y: band.minY + 3, width: max(4, x(span.end) - x(span.start)), height: band.height - 6)
+            guard r.maxX > 0, r.minX < bounds.width else { continue }
+            let path = CGPath(roundedRect: r, cornerWidth: 4, cornerHeight: 4, transform: nil)
+            ctx.saveGState()
+            ctx.addPath(path)
+            ctx.clip()
+            ctx.setFillColor(NSColor(white: 0, alpha: 0.2).cgColor)
+            ctx.fill(r)
+            ctx.setStrokeColor(NSColor(white: 1, alpha: 0.18).cgColor)
+            ctx.setLineWidth(2)
+            var sx = r.minX - r.height
+            while sx < r.maxX {
+                ctx.move(to: CGPoint(x: sx, y: r.maxY))
+                ctx.addLine(to: CGPoint(x: sx + r.height, y: r.minY))
+                sx += 7
+            }
+            ctx.strokePath()
+            ctx.restoreGState()
+            ctx.addPath(path)
+            ctx.setStrokeColor(NSColor.white.withAlphaComponent(model.selection.contains(v.id) ? 0.6 : 0.35).cgColor)
+            ctx.setLineWidth(1)
+            ctx.strokePath()
+        }
+
         // Skim line: where the viewer is showing, while the playhead stays put.
         if let t = model.skimTime {
             let sx = x(t)

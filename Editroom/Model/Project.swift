@@ -107,6 +107,41 @@ enum FadeCurve: String, Codable, CaseIterable {
     }
 }
 
+/// A clip's sound under its picture's transitions: played on before its start or after its end, and faded over them.
+struct AudioCrossfade: Hashable {
+    var leadIn = 0.0
+    var tailOut = 0.0
+    /// Timeline stretches; `power` is an equal-power curve (two sounds crossing), otherwise a plain fade.
+    var fadeIn: (start: Double, end: Double, power: Bool)?
+    var fadeOut: (start: Double, end: Double, power: Bool)?
+    var isNone: Bool { fadeIn == nil && fadeOut == nil }
+
+    /// 0...1 at a time on the timeline.
+    func gain(at t: Double) -> Double {
+        var g = 1.0
+        if let f = fadeIn, f.end - f.start > 1e-6 {
+            let k = min(max((t - f.start) / (f.end - f.start), 0), 1)
+            g = min(g, f.power ? sin(k * .pi / 2) : k)
+        }
+        if let f = fadeOut, f.end - f.start > 1e-6 {
+            let k = min(max((f.end - t) / (f.end - f.start), 0), 1)
+            g = min(g, f.power ? sin(k * .pi / 2) : k)
+        }
+        return g
+    }
+
+    static func == (l: Self, r: Self) -> Bool {
+        l.leadIn == r.leadIn && l.tailOut == r.tailOut && l.fadeIn?.start == r.fadeIn?.start && l.fadeIn?.end == r.fadeIn?.end
+            && l.fadeOut?.start == r.fadeOut?.start && l.fadeOut?.end == r.fadeOut?.end
+            && l.fadeIn?.power == r.fadeIn?.power && l.fadeOut?.power == r.fadeOut?.power
+    }
+    func hash(into h: inout Hasher) {
+        h.combine(leadIn); h.combine(tailOut)
+        h.combine(fadeIn?.start); h.combine(fadeIn?.end); h.combine(fadeIn?.power)
+        h.combine(fadeOut?.start); h.combine(fadeOut?.end); h.combine(fadeOut?.power)
+    }
+}
+
 struct Clip: Identifiable, Codable, Hashable {
     var id = UUID()
     var trackID: UUID
@@ -948,6 +983,41 @@ extension Project {
             }
             _ = pullLeft(on: b.trackID, from: oldEnd, by: need)
         }
+    }
+
+    /// How a video transition reaches the sound attached to its clips, as in Final Cut: a dissolve or wipe crossfades
+    /// the two sounds over the same stretch (each playing on into it as its picture does), a dip to black fades the
+    /// sound down to the cut and back up. Only sound that's linked to the video, on one track, and lined up with it.
+    func audioCrossfade(_ c: Clip) -> AudioCrossfade {
+        var x = AudioCrossfade()
+        guard c.kind == .audio, let link = c.linkID, !c.isRamped, !c.playsBackwards, c.playsSource else { return x }
+        let tol = 0.5 / fps
+        func picture(_ link: UUID?) -> Clip? { clips.first { $0.linkID == link && $0.linkID != nil && $0.kind == .video } }
+        func sound(_ v: Clip) -> Clip? { clips.first { $0.linkID == v.linkID && $0.linkID != nil && $0.kind == .audio && $0.trackID == c.trackID } }
+        guard let v = picture(link) else { return x }
+        // Coming in.
+        if abs(v.start - c.start) <= tol, let a = previous(touching: v), let aSound = sound(a), abs(aSound.end - c.start) <= tol,
+           !aSound.isRamped, let span = transitionSpan(from: a, into: v), let kind = v.transitionIn?.kind {
+            if kind == .dipToBlack {
+                x.fadeIn = (c.start, min(span.end, c.end), false)
+            } else {
+                let lead = span.fromHead ? min(v.start - span.start, headRoom(c)) : 0
+                x.leadIn = max(0, lead)
+                x.fadeIn = (c.start - x.leadIn, min(span.end, c.end), true)
+            }
+        }
+        // Going out.
+        if abs(v.end - c.end) <= tol, let b = next(touching: v), let bSound = sound(b), abs(bSound.start - c.end) <= tol,
+           !bSound.isRamped, let span = transitionSpan(from: v, into: b), let kind = b.transitionIn?.kind {
+            if kind == .dipToBlack {
+                x.fadeOut = (max(span.start, c.start), c.end, false)
+            } else {
+                let tail = span.fromHead ? 0 : min(span.end - v.end, tailRoom(c))
+                x.tailOut = max(0, tail)
+                x.fadeOut = (max(span.start, c.start), c.end + x.tailOut, true)
+            }
+        }
+        return x
     }
 
     /// How transitions on either side of a clip change the way it's drawn.

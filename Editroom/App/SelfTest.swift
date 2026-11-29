@@ -346,6 +346,41 @@ enum SelfTest {
                 ok = await export(p, media, s, to: outDir.appendingPathComponent(name)) && ok
             }
         }
+        // A dissolve crossfades the sound attached to its clips: the incoming sound starts early under the dissolve on
+        // a second composition track, the outgoing one fades out, and both meet at equal power. A dip fades down and up.
+        do {
+            var p = Project()
+            p.assets = project.assets
+            p.fps = 30
+            let v = p.videoTracks[0].id, au = p.audioTracks[0].id
+            let la = UUID(), lb = UUID()
+            let va = Clip(trackID: v, kind: .video, assetID: video.id, start: 0, duration: 2, linkID: la)
+            let aa = Clip(trackID: au, kind: .audio, assetID: video.id, start: 0, duration: 2, linkID: la)
+            var vb = Clip(trackID: v, kind: .video, assetID: video.id, start: 2, duration: 2, sourceStart: 3, linkID: lb)
+            let ab = Clip(trackID: au, kind: .audio, assetID: video.id, start: 2, duration: 2, sourceStart: 3, linkID: lb)
+            var t = Transition(); t.duration = 1
+            vb.transitionIn = t
+            p.clips = [va, aa, vb, ab]
+            let xa = p.audioCrossfade(aa), xb = p.audioCrossfade(ab)
+            let shape = abs(xb.leadIn - 1) < 1e-6 && xa.tailOut == 0 && xb.fadeIn.map { abs($0.start - 1) < 1e-6 && abs($0.end - 2) < 1e-6 } == true
+                && xa.fadeOut.map { abs($0.start - 1) < 1e-6 && abs($0.end - 2) < 1e-6 } == true
+            let power = abs(xa.gain(at: 1.5) - 0.7071) < 0.01 && abs(xb.gain(at: 1.5) - 0.7071) < 0.01 && xb.gain(at: 2.5) == 1
+            let built = CompositionBuilder.build(project: p, media: media, renderSize: CGSize(width: 16, height: 16), includeVideo: false, includeAudio: true)
+            let rolls = built?.audioTracks[au]?.count ?? 0
+            var dip = p
+            dip.clips[2].transitionIn?.kind = .dipToBlack
+            let da = dip.audioCrossfade(dip.clips[1]), db = dip.audioCrossfade(dip.clips[3])
+            let dipped = da.tailOut == 0 && db.leadIn == 0 && da.fadeOut.map { abs($0.start - 1.5) < 1e-6 && $0.end == 2 && !$0.power } == true
+                && db.fadeIn.map { $0.start == 2 && abs($0.end - 2.5) < 1e-6 } == true
+            let dipRolls = CompositionBuilder.build(project: dip, media: media, renderSize: CGSize(width: 16, height: 16), includeVideo: false, includeAudio: true)?.audioTracks[au]?.count ?? 0
+            var loose = p
+            loose.clips[3].linkID = nil
+            let unlinked = loose.audioCrossfade(loose.clips[3]).isNone && loose.audioCrossfade(loose.clips[1]).isNone
+            let pass = shape && power && rolls == 2 && dipped && dipRolls == 1 && unlinked
+            log("AUDIO CROSSFADE \(pass ? "OK" : "FAIL") shape=\(shape) power=\(power) rolls=\(rolls) dip=\(dipped) dipRolls=\(dipRolls) unlinked=\(unlinked)")
+            ok = ok && pass
+            ok = await export(p, media, s, to: outDir.appendingPathComponent("crossfade.wav")) && ok
+        }
         // Speed change on several clips: they stay butted together, and untouched clips are pushed, never overlapped.
         do {
             var p = Project()

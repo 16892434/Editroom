@@ -86,19 +86,19 @@ final class PlaybackEngine {
         if key != audioKey {
             audioKey = key
             // Each track's sound is read at the rate most of it is in (by length), so it isn't resampled on the way.
-            var lanes: [UUID: (track: CMPersistentTrackID, rate: Double)] = [:]
-            for (id, compTrack) in sound?.audioTracks ?? [:] {
+            var lanes: [UUID: (tracks: [CMPersistentTrackID], rate: Double)] = [:]
+            for (id, compTracks) in sound?.audioTracks ?? [:] {
                 var lengths: [Double: Double] = [:]
                 for c in key.clips where c.trackID == id {
                     guard let asset = c.assetID, let rate = media.runtimes[asset]?.audioRate, rate > 0 else { continue }
                     lengths[rate, default: 0] += c.duration
                 }
                 let rate = lengths.max { $0.value < $1.value }.map(\.key).flatMap { (8000...192_000).contains($0) ? $0 : nil } ?? 48000
-                lanes[id] = (compTrack, rate)
+                lanes[id] = (compTracks, rate)
             }
             // Every audio track has its renderer from the start, sound or not, so sound moved onto an empty
             // track while playing never adds one (which would interrupt the others for a moment).
-            for t in project.audioTracks where lanes[t.id] == nil { lanes[t.id] = (kCMPersistentTrackID_Invalid, 48000) }
+            for t in project.audioTracks where lanes[t.id] == nil { lanes[t.id] = ([], 48000) }
             audio.load(sound.flatMap { $0.hasAudio ? $0.composition : nil }, mix: sound?.audioMix, duration: project.duration, tracks: lanes)
         }
         audio.setAudible(Dictionary(uniqueKeysWithValues: project.audioTracks.map { ($0.id, project.isAudible($0)) }))

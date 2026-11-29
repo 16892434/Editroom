@@ -9,8 +9,9 @@ struct BuiltTimeline {
     let duration: Double
     let signature: Int
     let hasAudio: Bool
-    /// Each timeline audio track's composition track (only tracks with sound on them).
-    var audioTracks: [UUID: CMPersistentTrackID] = [:]
+    /// Each timeline audio track's composition tracks (only tracks with sound on them): one, or more where
+    /// sounds overlap under a transition.
+    var audioTracks: [UUID: [CMPersistentTrackID]] = [:]
 }
 
 /// A tiny black movie stretched under everything so the composition always has video to drive rendering.
@@ -182,15 +183,14 @@ enum CompositionBuilder {
 
         // Audio
         var mixParams: [AVMutableAudioMixInputParameters] = []
-        var audioTracks: [UUID: CMPersistentTrackID] = [:]
+        var audioTracks: [UUID: [CMPersistentTrackID]] = [:]
         if includeAudio {
             for track in project.audioTracks where keepAllTracks || project.isAudible(track) {
                 hasher.combine(track.id)
                 let audible = keepAllTracks || project.isAudible(track)
                 let clips = project.clips.filter { $0.trackID == track.id && $0.kind == .audio }.sorted { $0.start < $1.start }
-                var compTrack: AVMutableCompositionTrack?
-                var params: AVMutableAudioMixInputParameters?
-                var cursor = CMTime.zero
+                // Sounds crossing under a transition overlap, so they take turns on two (or more) composition tracks.
+                var rolls: [(track: AVMutableCompositionTrack, params: AVMutableAudioMixInputParameters, cursor: CMTime)] = []
                 let trackGain = audible ? dbToLinear(track.gainDB) : 0
                 // Ducking under another track: the level follows that track's sound.
                 let duckSpans: [(start: Double, end: Double)]? = !audible ? nil : track.duckUnder.flatMap { voice in
@@ -213,29 +213,44 @@ enum CompositionBuilder {
                         sourceRange = r.range
                         hasher.combine(-2)
                     }
-                    if compTrack == nil {
-                        compTrack = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
-                        if let ct = compTrack {
-                            let p = AVMutableAudioMixInputParameters(track: ct)
-                            p.audioTimePitchAlgorithm = .spectral
-                            params = p
-                            mixParams.append(p)
-                            audioTracks[track.id] = ct.trackID
-                        }
+                    // Under a transition the sound plays on past its edges, as its picture does.
+                    let x = project.audioCrossfade(clip)
+                    let edges = clip
+                    if x.leadIn > 0 || x.tailOut > 0 {
+                        clip.start -= x.leadIn
+                        clip.sourceStart = edges.sourceTime(at: clip.start)
+                        clip.duration += x.leadIn + x.tailOut
                     }
-                    guard let ct = compTrack, let p = params, insert(clip, source: src, range: sourceRange, into: ct, cursor: &cursor) else { continue }
+                    let at = time(clip.start)
+                    if !rolls.contains(where: { $0.cursor <= at }) {
+                        guard let ct = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { continue }
+                        let p = AVMutableAudioMixInputParameters(track: ct)
+                        p.audioTimePitchAlgorithm = .spectral
+                        mixParams.append(p)
+                        audioTracks[track.id, default: []].append(ct.trackID)
+                        rolls.append((ct, p, .zero))
+                    }
+                    guard let r = rolls.firstIndex(where: { $0.cursor <= at }),
+                          insert(clip, source: src, range: sourceRange, into: rolls[r].track, cursor: &rolls[r].cursor) else { continue }
+                    let p = rolls[r].params
                     hash(clip, media: media, into: &hasher)
+                    hasher.combine(x)
 
                     let gain = Float(trackGain * dbToLinear(clip.gainDB))
-                    if let spans = duckSpans, !spans.isEmpty {
-                        // Fades and ducking together, as short linear pieces every 50ms.
-                        let step = 0.05
+                    let spans = duckSpans ?? []
+                    if !spans.isEmpty || !x.isNone {
+                        // Fades, crossfades and ducking together, as short linear pieces every 50ms (finer through a crossfade).
                         var t0 = clip.start
                         func level(_ t: Double) -> Float {
-                            gain * Float(clip.fadeGain(at: t) * AudioLevels.duckGain(at: t, spans: spans, low: duckLow))
+                            let own = edges.fadeGain(at: min(max(t, edges.start), edges.end))
+                            let duck = spans.isEmpty ? 1 : AudioLevels.duckGain(at: t, spans: spans, low: duckLow)
+                            return gain * Float(own * x.gain(at: t) * duck)
+                        }
+                        func inFade(_ t: Double) -> Bool {
+                            [x.fadeIn, x.fadeOut].contains { f in f.map { t >= $0.start - 1e-6 && t < $0.end } ?? false }
                         }
                         while t0 < clip.end - 1e-6 {
-                            let t1 = min(clip.end, t0 + step)
+                            let t1 = min(clip.end, t0 + (inFade(t0) ? 1.0 / 60 : 0.05))
                             p.setVolumeRamp(fromStartVolume: level(t0), toEndVolume: level(t1), timeRange: CMTimeRange(start: time(t0), end: time(t1)))
                             t0 = t1
                         }
