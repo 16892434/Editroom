@@ -3,18 +3,18 @@
   <channel>
     <title>Editroom</title>
     <item>
-      <title>Version 1.1.4</title>
-      <pubDate>Sun, 29 Nov 2026 05:26:07 +0000</pubDate>
-      <sparkle:version>18</sparkle:version>
-      <sparkle:shortVersionString>1.1.4</sparkle:shortVersionString>
+      <title>Version 1.1.5</title>
+      <pubDate>Sun, 29 Nov 2026 21:33:18 +0000</pubDate>
+      <sparkle:version>19</sparkle:version>
+      <sparkle:shortVersionString>1.1.5</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-      <link>https://github.com/robbietilton/Editroom/releases/tag/v1.1.4</link>
-      <changes><![CDATA[Effects: Color, Hue/Saturation, Levels, Mask and Green Screen, added from the + in the Inspector to one clip or several.
-Copy and paste: ⌥⌘C and ⌥⌘V copy a clip's properties; Copy Grade copies its Color, Hue/Saturation and Levels.
-Transitions: add them to several clips at once, drag their edges to change length, and the sound crossfades too.
-Transitions: dissolves trim the incoming clip to make room when there isn't enough footage, like Final Cut.
-Fixes: a keyframe diamond, ⋯ menus in the Inspector, and steadier speed edits.]]></changes>
-      <enclosure url="https://github.com/robbietilton/Editroom/releases/download/v1.1.4/Editroom.dmg" sparkle:edSignature="sRXk1Cw1eHxdOnyqxUIvPQtNaCEhyYk6YHc5BMLM7yEeckww/KYSPVBVAH6KRhYs7WO71D78LPRO8zhW22EYBg==" length="13158559" type="application/octet-stream"/>
+      <link>https://github.com/robbietilton/Editroom/releases/tag/v1.1.5</link>
+      <changes><![CDATA[Export: loudness targets now hit their mark, with a limiter keeping peaks under −1 dB, like Premiere.
+Levels: drag the black and white lines on the graph.
+Copy and paste: ⌘⇧C and ⌘⇧V copy and paste a clip's grade.
+Magic: when your Claude or ChatGPT sign-in expires, sign in again right from Editroom.
+Fixes: a crash adding some dissolves, .cube LUTs that wouldn't load, and a frame flash after pausing.]]></changes>
+      <enclosure url="https://github.com/robbietilton/Editroom/releases/download/v1.1.5/Editroom.dmg" sparkle:edSignature="P3rcgBqPDfFUpDejuWzb6in2BU8mhY8aifpI0uvmuPm96kwq2VMNORqGMBM7Ye+HWs8jRbjgpUMpQQyra93zDw==" length="13115739" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>
