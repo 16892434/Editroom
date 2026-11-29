@@ -460,7 +460,13 @@ enum MCPTools {
                         })
                     } else {
                         let path = (look as NSString).expandingTildeInPath
-                        guard BuiltInLook.named(look) != nil || (path.hasSuffix(".cube") && GradeBaker.cubeFile(path) != nil) else {
+                        if BuiltInLook.named(look) == nil, path.lowercased().hasSuffix(".cube") {
+                            guard FileManager.default.fileExists(atPath: path) else { throw MCPToolError("No file at \(path).") }
+                            guard GradeBaker.cubeFile(path) != nil else {
+                                throw MCPToolError("\((path as NSString).lastPathComponent) isn't a 3D .cube LUT Editroom can read (it needs a LUT_3D_SIZE line and that many³ rows of three numbers).")
+                            }
+                        }
+                        guard BuiltInLook.named(look) != nil || (path.lowercased().hasSuffix(".cube") && GradeBaker.cubeFile(path) != nil) else {
                             throw MCPToolError("No look called \(look). list_looks has the built-in ones.")
                         }
                         edits.append(.look(id, name: BuiltInLook.named(look) != nil ? look : path))

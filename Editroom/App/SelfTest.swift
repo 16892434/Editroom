@@ -381,6 +381,25 @@ enum SelfTest {
             ok = ok && pass
             ok = await export(p, media, s, to: outDir.appendingPathComponent("crossfade.wav")) && ok
         }
+        // Issue #23: a .cube as DJI writes it (a tab after LUT_3D_SIZE, comments and a blank line first, no TITLE), one
+        // with tabs between the numbers and a comment after a row, and one in Latin-1 all read; a broken one doesn't.
+        do {
+            var rows = ""
+            for b in 0..<2 { for g in 0..<2 { for r in 0..<2 { rows += "\(Double(r)) \(Double(g)) \(Double(b))\n" } } }
+            let dji = "# Created by DJI\n# D-Log M to Rec.709\n\nLUT_3D_SIZE\t2\n" + rows
+            let tabs = "TITLE \"Tabs\"\nDOMAIN_MIN 0 0 0\nLUT_3D_SIZE 2\n" + rows.replacingOccurrences(of: " ", with: "\t").replacingOccurrences(of: "\n", with: " # row\r\n")
+            let dir = outDir.appendingPathComponent("luts", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let latin = dir.appendingPathComponent("latin.cube")
+            try? ("# \u{00A9} 2019\nLUT_3D_SIZE 2\n" + rows).data(using: .isoLatin1)?.write(to: latin)
+            let readDJI = CubeLUT(text: dji)?.size == 2, readTabs = CubeLUT(text: tabs)?.size == 2
+            let readLatin = CubeLUT(url: latin)?.size == 2
+            let broken = CubeLUT(text: "LUT_3D_SIZE 2\n0 0 0\n") == nil
+            let identity = CubeLUT(text: dji).map { lut in let o = lut.sample((0.25, 0.5, 0.75)); return abs(o.0 - 0.25) + abs(o.1 - 0.5) + abs(o.2 - 0.75) < 1e-6 } ?? false
+            let pass = readDJI && readTabs && readLatin && broken && identity
+            log("CUBE FILES \(pass ? "OK" : "FAIL") dji=\(readDJI) tabs=\(readTabs) latin=\(readLatin) broken=\(broken) identity=\(identity)")
+            ok = ok && pass
+        }
         // Issue #22: a dissolve put in without making room (as set_transition did), where the outgoing sound is to play
         // on past the cut but its file's sound ends there. Its fade and the incoming one's must not overlap on one track.
         do {

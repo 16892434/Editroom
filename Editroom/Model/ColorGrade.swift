@@ -259,14 +259,23 @@ final class CubeLUT {
     /// size³ RGB triples, red varying fastest.
     private let values: [Float]
 
-    init?(url: URL) {
-        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+    convenience init?(url: URL) {
+        // UTF-8, or failing that Latin-1 (an older LUT with a © in a comment, say), which reads any bytes.
+        guard let data = try? Data(contentsOf: url),
+              let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else { return nil }
+        self.init(text: text)
+    }
+
+    /// The .cube format as Resolve and Adobe write it: any spaces or tabs between words, `#` comments and blank lines
+    /// anywhere (issue #23), keywords such as TITLE and DOMAIN_MIN passed over.
+    init?(text: String) {
         var size = 0
         var values: [Float] = []
         for raw in text.split(whereSeparator: \.isNewline) {
-            let line = raw.trimmingCharacters(in: .whitespaces)
-            if line.isEmpty || line.hasPrefix("#") { continue }
-            let parts = line.split(separator: " ", omittingEmptySubsequences: true)
+            var line = Substring(raw)
+            if let hash = line.firstIndex(of: "#") { line = line[..<hash] }
+            let parts = line.split(whereSeparator: { $0.isWhitespace })
+            if parts.isEmpty { continue }
             if parts[0] == "LUT_3D_SIZE", parts.count > 1 {
                 size = Int(parts[1]) ?? 0
                 values.reserveCapacity(size * size * size * 3)
