@@ -105,7 +105,7 @@ struct KeyCombo: Codable, Hashable {
 /// Everything that has a keyboard shortcut.
 enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
     case new, open, save, saveAs, importMedia, export
-    case newTab, closeTab, previousTab, nextTab
+    case closeTab, previousTab, nextTab
     case undo, redo
     case playPause, stepBack, stepForward, previousEdit, nextEdit, goToStart, goToEnd, loop, fullScreenViewer
     case selectTool, cutTool
@@ -123,8 +123,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
         case .saveAs: "Save As…"
         case .importMedia: "Import Media…"
         case .export: "Export…"
-        case .newTab: "New Tab"
-        case .closeTab: "Close Tab"
+        case .closeTab: "Close"
         case .previousTab: "Show Previous Tab"
         case .nextTab: "Show Next Tab"
         case .undo: "Undo"
@@ -177,7 +176,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
     var group: Group {
         switch self {
         case .new, .open, .save, .saveAs, .importMedia, .export: .file
-        case .newTab, .closeTab, .previousTab, .nextTab: .tabs
+        case .closeTab, .previousTab, .nextTab: .tabs
         case .undo, .redo: .edit
         case .playPause, .stepBack, .stepForward, .previousEdit, .nextEdit, .goToStart, .goToEnd, .loop, .fullScreenViewer: .playback
         case .selectTool, .cutTool: .tools
@@ -198,13 +197,13 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
 
     var defaults: [KeyCombo] {
         switch self {
-        case .new: [.cmd("n")]
+        // A new project opens in a tab of its own: ⌘T too, as for a new tab in Safari.
+        case .new: [.cmd("n"), .cmd("t")]
         case .open: [.cmd("o")]
         case .save: [.cmd("s")]
         case .saveAs: [.cmd("s", shift: true)]
         case .importMedia: [.cmd("i")]
         case .export: [.cmd("e")]
-        case .newTab: [.cmd("t")]
         case .closeTab: [.cmd("w")]
         case .previousTab: [.cmd("[", shift: true)]
         case .nextTab: [.cmd("]", shift: true)]
@@ -238,7 +237,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
         case .rippleTrimEnd: [KeyCombo("w")]
         // As in Final Cut Pro (Reveal in Browser).
         case .revealInMedia: [KeyCombo("f", shift: true)]
-        // ⌃T, as in Final Cut Pro (⌘T is New Tab).
+        // ⌃T, as in Final Cut Pro (⌘T is New).
         case .addText: [KeyCombo("t", control: true)]
         case .addMarker: [KeyCombo("m")]
         case .setIn: [KeyCombo("i")]

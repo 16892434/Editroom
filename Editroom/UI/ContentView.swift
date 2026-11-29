@@ -186,8 +186,8 @@ enum KeyCommands {
             return true
         }
         guard let combo, let action = keys.action(for: combo) else { return false }
-        // ⌘ shortcuts of menu items go to the menu, so it flashes.
-        if action.inMenu, combo.command { return false }
+        // A menu item's own ⌘ shortcut goes to the menu, so it flashes; its others (New's ⌘T) are taken here.
+        if action.inMenu, combo.command, combo == keys.combos(action).first { return false }
         perform(action, model)
         return true
     }
@@ -200,7 +200,6 @@ enum KeyCommands {
         case .saveAs: model.saveAs()
         case .importMedia: model.showImportPanel()
         case .export: model.showExport = true
-        case .newTab: Workspace.shared.newTab()
         case .closeTab: Workspace.shared.closeActive()
         case .previousTab: Workspace.shared.selectPrevious()
         case .nextTab: Workspace.shared.selectNext()

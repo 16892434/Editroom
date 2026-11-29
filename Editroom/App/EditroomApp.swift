@@ -246,7 +246,6 @@ struct EditroomApp: App {
             }
             CommandGroup(replacing: .newItem) {
                 Button("New") { model.newProject() }.keyboardShortcut(keys.menu(.new))
-                Button("New Tab") { workspace.newTab() }.keyboardShortcut(keys.menu(.newTab))
                 Button("Open…") { model.openProject() }.keyboardShortcut(keys.menu(.open))
                 Menu("Open Recent") {
                     ForEach(model.recentProjects, id: \.self) { url in
@@ -257,13 +256,14 @@ struct EditroomApp: App {
                         .disabled(model.recentProjects.isEmpty)
                 }
                 Divider()
-                // Always on: with Settings in front it closes Settings.
-                Button("Close Tab") { workspace.closeActive() }.keyboardShortcut(keys.menu(.closeTab))
                 Button("Save") { model.save() }.keyboardShortcut(keys.menu(.save))
                 Button("Save As…") { model.saveAs() }.keyboardShortcut(keys.menu(.saveAs))
                 Divider()
                 Button("Import Media…") { model.showImportPanel() }.keyboardShortcut(keys.menu(.importMedia))
                 Button("Export…") { model.showExport = true }.keyboardShortcut(keys.menu(.export))
+                Divider()
+                // Always on: with Settings in front it closes Settings.
+                Button("Close") { workspace.closeActive() }.keyboardShortcut(keys.menu(.closeTab))
             }
             CommandGroup(replacing: .undoRedo) {
                 Button("Undo") { model.undo() }.keyboardShortcut(keys.menu(.undo))
