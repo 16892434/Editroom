@@ -62,27 +62,29 @@ enum ClipEffects {
         return data
     }
 
-    /// A colour through Hue/Saturation: Master for every colour, then each range for colours near its hue (fully within
-    /// 15°, fading out by 45°, and less on colours with little colour in them).
+    /// A colour through Hue/Saturation: Master for every colour, plus each range for colours near its hue (fully within
+    /// 15°, fading out by 45°). Neighbouring ranges overlap so their shares always add up to the whole: a colour between
+    /// Yellows and Greens gets half of each, added together and applied once (so −100 on both is fully −100).
     static func adjust(_ c: (Double, Double, Double), _ hs: HueSaturation) -> (Double, Double, Double) {
         var (h, s, l) = hsl(c)
-        let base = h
+        var dh = 0.0, ds = 0.0, dl = 0.0
         for range in HueSaturation.Range.allCases {
             let shift = hs.shift(range)
             guard !shift.isZero else { continue }
             var w = 1.0
             if let centre = range.hue {
-                let d = abs(((base - centre + 540).truncatingRemainder(dividingBy: 360)) - 180)
+                let d = abs(((h - centre + 540).truncatingRemainder(dividingBy: 360)) - 180)
                 w = d <= 15 ? 1 : d >= 45 ? 0 : 1 - (d - 15) / 30
-                w *= min(1, s / 0.15)
                 if w <= 0 { continue }
             }
-            h = (h + shift.hue * w + 360).truncatingRemainder(dividingBy: 360)
-            let sv = shift.saturation / 100 * w
-            s = sv < 0 ? s * (1 + sv) : s + (1 - s) * sv
-            let lv = shift.lightness / 100 * w
-            l = lv < 0 ? l * (1 + lv) : l + (1 - l) * lv
+            dh += shift.hue * w
+            ds += shift.saturation / 100 * w
+            dl += shift.lightness / 100 * w
         }
+        ds = min(1, max(-1, ds)); dl = min(1, max(-1, dl))
+        h = (h + dh + 720).truncatingRemainder(dividingBy: 360)
+        s = ds < 0 ? s * (1 + ds) : s + (1 - s) * ds
+        l = dl < 0 ? l * (1 + dl) : l + (1 - l) * dl
         return rgb(h, min(1, max(0, s)), min(1, max(0, l)))
     }
 

@@ -163,8 +163,7 @@ struct InspectorView: View {
             }
             Spacer()
             ColorField(color: color) { c in model.setCaptionStyle(live: true, settles: true) { set(&$0, c) } }
-                .frame(width: 44)
-                .opacity(on == false ? 0.4 : 1)
+                .dimmedWell(on == false)
         }
     }
 
@@ -246,12 +245,11 @@ struct InspectorView: View {
                             .font(.system(size: 11.5))
                             .foregroundStyle(Theme.text)
                         Spacer()
-                        ColorPicker("", selection: Binding(get: { c.color.color }, set: { color in
+                        ColorField(color: c.color) { color in
                             model.live { p in
-                                if let i = p.index(of: c.id) { p.clips[i].color = RGBA(color) }
+                                if let i = p.index(of: c.id) { p.clips[i].color = color }
                             }
-                        }), supportsOpacity: false)
-                            .labelsHidden()
+                        }
                     }
                 }
             }
@@ -414,6 +412,8 @@ struct InspectorView: View {
                 }
             }
             InspectorSection("Hue/Saturation", menu: sectionMenu("Hue/Saturation", source: c, targets: [c], apply: { $0.hueSaturation = $1.hueSaturation },
+                                                                  resettable: true,
+                                                                  reset: hs.isNeutral ? nil : { effect(c.id) { $0.hueSaturation?.shifts = [:] } },
                                                                   remove: { effect(c.id) { $0.hueSaturation = nil } }),
                              accessory: AnyView(CaptionEye(on: hs.on) { effect(c.id) { $0.hueSaturation?.on.toggle() } })) {
                 Group {
@@ -440,6 +440,8 @@ struct InspectorView: View {
         }
         if let lv = c.levels {
             InspectorSection("Levels", menu: sectionMenu("Levels", source: c, targets: [c], apply: { $0.levels = $1.levels },
+                                                          resettable: true,
+                                                          reset: lv.isNeutral ? nil : { effect(c.id) { $0.levels?.black = 0; $0.levels?.white = 255 } },
                                                           remove: { effect(c.id) { $0.levels = nil } }),
                              accessory: AnyView(CaptionEye(on: lv.on) { effect(c.id) { $0.levels?.on.toggle() } })) {
                 Group {
@@ -456,6 +458,8 @@ struct InspectorView: View {
         }
         if let m = c.mask {
             InspectorSection("Mask", menu: sectionMenu("Mask", source: c, targets: [c], apply: { $0.mask = $1.mask },
+                                                        resettable: true,
+                                                        reset: m == ClipMask(on: m.on) ? nil : { effect(c.id) { $0.mask = ClipMask(on: m.on) } },
                                                         remove: { effect(c.id) { $0.mask = nil } }),
                              accessory: AnyView(CaptionEye(on: m.on) { effect(c.id) { $0.mask?.on.toggle() } })) {
                 Group {
@@ -474,6 +478,8 @@ struct InspectorView: View {
         }
         if let k = c.greenScreen {
             InspectorSection("Green Screen", menu: sectionMenu("Green Screen", source: c, targets: [c], apply: { $0.greenScreen = $1.greenScreen },
+                                                                resettable: true,
+                                                                reset: k == ChromaKey(on: k.on) ? nil : { effect(c.id) { $0.greenScreen = ChromaKey(on: k.on) } },
                                                                 remove: { effect(c.id) { $0.greenScreen = nil } }),
                              accessory: AnyView(CaptionEye(on: k.on) { effect(c.id) { $0.greenScreen?.on.toggle() } })) {
                 Group {
@@ -845,7 +851,7 @@ struct InspectorView: View {
                                                     } }, copyable: true,
                                                     reset: grade.isNeutral ? nil : { once { $0 = ColorGrade() } }, resettable: true,
                                                     remove: { model.mutate { p in for i in p.clips.indices where ids.contains(p.clips[i].id) { p.clips[i].grade = nil } } }),
-                         accessory: AnyView(GradeEye(hidden: off, action: toggleOff))) {
+                         accessory: AnyView(CaptionEye(on: !off, action: toggleOff))) {
             HStack(alignment: .top, spacing: 0) {
                 ColorWheel(title: "Shadows", point: grade.shadows, level: grade.shadowsLevel,
                            onChange: { pt in live { $0.shadows = pt } }, onLevel: { v in live { $0.shadowsLevel = v } }, onEnd: { model.commitLive() })
@@ -1038,8 +1044,7 @@ struct InspectorView: View {
                 .foregroundStyle(dim ? Theme.textFaint : Theme.text)
             Spacer()
             ColorField(color: color, onChange: set)
-                .frame(width: 44)
-                .opacity(dim ? 0.4 : 1)
+                .dimmedWell(dim)
         }
     }
 
@@ -1210,26 +1215,6 @@ private struct SectionMenuButton: View {
     }
 }
 
-/// Beside Grade's title: the grade on or off (off, it's kept but not shown or exported). Only there when
-/// there's a grade.
-private struct GradeEye: View {
-    let hidden: Bool
-    let action: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: hidden ? "eye.slash" : "eye")
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(hidden ? Theme.accent : hovering ? Theme.textDim : Theme.textFaint)
-                .frame(width: 18, height: 16)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .help(hidden ? "Turn the grade on" : "Turn the grade off (kept, but not shown or exported)")
-    }
-}
 
 private struct TextLink: View {
     let title: String
@@ -1906,14 +1891,24 @@ private struct FontRow: View {
     }
 }
 
+extension View {
+    /// A colour well while what it's for is switched off: the same well in the same place, veiled in the panel's own
+    /// colour so it reads as faded (rather than faded itself, which macOS draws with a diagonal), and not clickable.
+    func dimmedWell(_ dimmed: Bool) -> some View {
+        disabled(dimmed)
+            .overlay(Rectangle().fill(Theme.panel.opacity(dimmed ? 0.62 : 0)).allowsHitTesting(false))
+    }
+}
+
 private struct ColorField: View {
     let color: RGBA
     let onChange: (RGBA) -> Void
 
     var body: some View {
+        // macOS's own colour well, at its own size: never squeezed, so its ring is never cut off.
         ColorPicker("", selection: Binding(get: { color.color }, set: { onChange(RGBA($0)) }), supportsOpacity: false)
             .labelsHidden()
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize()
     }
 }
 
