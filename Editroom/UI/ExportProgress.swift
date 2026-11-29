@@ -113,7 +113,7 @@ private struct ExportList: View {
         switch item.status {
         case .running: return kind + " · \(Int(queue.progress * 100))%"
         case .waiting: return kind + " · waiting"
-        case .done: return kind + " · done"
+        case .done: return kind + " · " + (item.loudnessNote ?? "done")
         case .failed(let m): return m
         case .cancelled: return kind + " · cancelled"
         }

@@ -39,6 +39,16 @@ enum MCPTools {
             "annotations": ["readOnlyHint": readOnly, "destructiveHint": false, "openWorldHint": false],
         ]
     }
+    /// What an export with a loudness target came out at, measured from the file.
+    static func loudnessJSON(_ r: LoudnessMeter.Result, target: Double?) -> [String: Any] {
+        var d: [String: Any] = ["loudness_lufs": NSDecimalNumber(string: String(format: "%.1f", r.lufs)),
+                                "true_peak_dbtp": NSDecimalNumber(string: String(format: "%.1f", r.truePeakDB))]
+        if let target, abs(r.lufs - target) > 1 {
+            d["note"] = String(format: "The target was %.0f LUFS; the sound is too quiet or too short to reach it.", target)
+        }
+        return d
+    }
+
     private static func num(_ d: String) -> [String: Any] { ["type": "number", "description": d] }
     private static func str(_ d: String) -> [String: Any] { ["type": "string", "description": d] }
 
@@ -887,7 +897,7 @@ extension MCPTools {
                   "height": ["type": "integer", "description": "Output height in pixels (for vertical, square and portrait: the short side), e.g. 720, 1080, 2160. Default: the sequence's."],
                   "codec": ["type": "string", "enum": ["h264", "hevc"]], "quality": ["type": "string", "enum": ["high", "web"]],
                   "include_audio": ["type": "boolean", "description": "Default true."],
-                  "loudness": num("Target loudness in LUFS: -14 for YouTube and social, -16 for podcasts, -23 for broadcast. Leave out to keep the levels."),
+                  "loudness": num("Target loudness in LUFS: -14 for YouTube and social, -16 for podcasts, -23 for broadcast. Peaks are limited to −1 dBTP, as Premiere does; the result says the loudness reached. Leave out to keep the levels."),
                   "range_only": ["type": "boolean", "description": "Just the in/out range (see set_in_out)."],
                   "reframe_x": num("For a crop: which part to keep, 0 (left) to 1 (right). Default 0.5."),
                   "reframe_y": num("For a crop: 0 (top) to 1 (bottom). Default 0.5."),
@@ -1030,7 +1040,10 @@ extension MCPTools {
                     try? await Task.sleep(nanoseconds: 500_000_000)
                     guard let item = model.exports.items.first(where: { $0.url == url }) else { break }
                     switch item.status {
-                    case .done: out["status"] = "done"; return json(out)
+                    case .done:
+                        out["status"] = "done"
+                        if let r = item.reached { out.merge(Self.loudnessJSON(r, target: item.settings.loudness)) { $1 } }
+                        return json(out)
                     case .failed(let why): throw MCPToolError("The export failed: \(why)")
                     case .cancelled: out["status"] = "cancelled"; return json(out)
                     default: continue
@@ -1050,6 +1063,7 @@ extension MCPTools {
                 case .cancelled: "cancelled"
                 }
                 var d: [String: Any] = ["file": item.url.path, "status": status]
+                if let r = item.reached { d.merge(Self.loudnessJSON(r, target: item.settings.loudness)) { $1 } }
                 if item.status == .running { d["progress"] = NSDecimalNumber(string: String(format: "%.2f", model.exports.progress)) }
                 return d
             }

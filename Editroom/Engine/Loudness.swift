@@ -77,11 +77,13 @@ enum AudioLevels {
     }
 }
 
-/// Integrated loudness (ITU-R BS.1770, as LUFS) and sample peak of a timeline's audio mix.
+/// Integrated loudness (ITU-R BS.1770, as LUFS), sample peak and true peak of a timeline's audio mix or a file.
 enum LoudnessMeter {
     struct Result {
         let lufs: Double
         let peakDB: Double
+        /// Including peaks between samples (dBTP).
+        let truePeakDB: Double
     }
 
     private struct Biquad {
@@ -95,10 +97,19 @@ enum LoudnessMeter {
         }
     }
 
-    static func measure(_ built: BuiltTimeline) -> Result? {
-        let comp = built.composition
-        let tracks = comp.tracks(withMediaType: .audio)
-        guard !tracks.isEmpty, let reader = try? AVAssetReader(asset: comp) else { return nil }
+    static func measure(_ built: BuiltTimeline, gainDB: Double = 0, limitDB: Double? = nil) -> Result? {
+        measure(built.composition, mix: built.audioMix, gainDB: gainDB, limitDB: limitDB)
+    }
+
+    /// An exported file's sound, as it came out.
+    static func measure(file url: URL) -> Result? {
+        measure(AVURLAsset(url: url), mix: nil)
+    }
+
+    /// `gainDB` and a limiter at `limitDB` are applied as the sound is read, as an export with them would make it.
+    static func measure(_ asset: AVAsset, mix: AVAudioMix?, gainDB: Double = 0, limitDB: Double? = nil) -> Result? {
+        let tracks = asset.tracks(withMediaType: .audio)
+        guard !tracks.isEmpty, let reader = try? AVAssetReader(asset: asset) else { return nil }
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM,
             AVSampleRateKey: 48000,
@@ -109,7 +120,7 @@ enum LoudnessMeter {
             AVLinearPCMIsNonInterleaved: false,
         ]
         let output = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: settings)
-        output.audioMix = built.audioMix
+        output.audioMix = mix
         guard reader.canAdd(output) else { return nil }
         reader.add(output)
         guard reader.startReading() else { return nil }
@@ -124,16 +135,31 @@ enum LoudnessMeter {
         let step = 4800
         var steps: [Double] = []
         var acc = 0.0, count = 0
-        var peak: Float = 0
-        while let sample = output.copyNextSampleBuffer() {
-            guard let block = CMSampleBufferGetDataBuffer(sample) else { continue }
-            let length = CMBlockBufferGetDataLength(block)
-            var data = [Float](repeating: 0, count: length / 4)
-            data.withUnsafeMutableBytes { _ = CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: $0.baseAddress!) }
+        var peak: Float = 0, truePeak: Float = 0
+        var detector = TruePeakDetector()
+        var limiter = limitDB.map { PeakLimiter(ceilingDB: $0) }
+        let gain = Float(pow(10, gainDB / 20))
+        var finished = false
+        while !finished {
+            var data: [Float]
+            if let sample = output.copyNextSampleBuffer() {
+                guard let block = CMSampleBufferGetDataBuffer(sample) else { continue }
+                let length = CMBlockBufferGetDataLength(block)
+                data = [Float](repeating: 0, count: length / 4)
+                data.withUnsafeMutableBytes { _ = CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: $0.baseAddress!) }
+                if gain != 1 { for k in data.indices { data[k] *= gain } }
+                limiter?.process(&data)
+            } else {
+                // The limiter's last moments, and the detector's.
+                data = limiter?.flush() ?? []
+                data += [Float](repeating: 0, count: TruePeakDetector.half * 2)
+                finished = true
+            }
             var i = 0
             while i + 1 < data.count {
                 let l = data[i], r = data[i + 1]
                 peak = max(peak, abs(l), abs(r))
+                truePeak = max(truePeak, detector.push(l, r))
                 var x = Double(l), y = Double(r)
                 x = left[1].run(left[0].run(x))
                 y = right[1].run(right[0].run(y))
@@ -157,6 +183,7 @@ enum LoudnessMeter {
         let gated = absolute.filter { lufs($0) > relativeGate }
         guard !gated.isEmpty else { return nil }
         let integrated = lufs(gated.reduce(0, +) / Double(gated.count))
-        return Result(lufs: integrated, peakDB: peak > 0 ? 20 * log10(Double(peak)) : -120)
+        func db(_ v: Float) -> Double { v > 0 ? 20 * log10(Double(v)) : -120 }
+        return Result(lufs: integrated, peakDB: db(peak), truePeakDB: db(max(truePeak, peak)))
     }
 }

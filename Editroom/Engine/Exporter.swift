@@ -90,6 +90,8 @@ final class Exporter: ObservableObject {
 
     @Published private(set) var state = State.idle
     @Published private(set) var progress = 0.0
+    /// The finished file's loudness, when the export had a loudness target.
+    private(set) var reached: LoudnessMeter.Result?
     private var job: ExportJob?
 
     func reset() {
@@ -107,6 +109,7 @@ final class Exporter: ObservableObject {
         guard state != .running else { return }
         let project = settings.output(whole)
         progress = 0
+        reached = nil
         if media.needsReversedAudio(project) {
             // Reversed clips' sound is still being made: wait for it first.
             state = .running
@@ -123,23 +126,38 @@ final class Exporter: ObservableObject {
         if let target = settings.loudness, wantsAudio,
            let mix = CompositionBuilder.build(project: project, media: media, renderSize: CGSize(width: 16, height: 16),
                                               includeVideo: false, includeAudio: true), mix.hasAudio {
-            // Measure the mix first, then export with every track turned by the same amount, kept
-            // 1 dB under full scale so the result can't clip.
+            // As Premiere does: every track turned by the same amount to reach the target, and where that takes
+            // peaks over the ceiling, a true-peak limiter on the way out keeps them under it (issue #24). The mix is
+            // measured again through the limiter, which takes off a little loudness, and that's made up.
             state = .running
             measuringCancelled = false
+            let ceiling = Self.ceiling(settings)
             Task.detached(priority: .userInitiated) {
-                let result = LoudnessMeter.measure(mix)
+                var gain = 0.0
+                var limit: Double?
+                if let first = LoudnessMeter.measure(mix) {
+                    gain = min(target - first.lufs, 40)
+                    if first.truePeakDB + gain > ceiling {
+                        limit = ceiling
+                        // Where the loud moments carry much of the loudness, limiting them takes some off, and making that
+                        // up gives the limiter more to do: a few rounds settle it (one, for most mixes).
+                        for _ in 0..<4 {
+                            guard let limited = LoudnessMeter.measure(mix, gainDB: gain, limitDB: ceiling) else { break }
+                            let short = target - limited.lufs
+                            gain = min(gain + short, 40)
+                            if abs(short) < 0.1 { break }
+                        }
+                    }
+                }
+                let (g, l) = (gain, limit)
                 await MainActor.run {
                     guard !self.measuringCancelled else {
                         self.state = .idle
                         return
                     }
-                    var adjusted = project
-                    if let result {
-                        let gain = min(target - result.lufs, -1 - result.peakDB)
-                        for i in adjusted.audioTracks.indices { adjusted.audioTracks[i].gainDB += gain }
-                    }
-                    self.begin(project: adjusted, media: media, settings: settings, url: url)
+                    // The gain goes on the samples as they're written, not on the tracks' volume, which the mix
+                    // can't take past full.
+                    self.begin(project: project, media: media, settings: settings, url: url, gain: g, limit: l, measure: true)
                 }
             }
             return
@@ -147,7 +165,11 @@ final class Exporter: ObservableObject {
         begin(project: project, media: media, settings: settings, url: url)
     }
 
-    private func begin(project: Project, media: MediaStore, settings: ExportSettings, url: URL) {
+    /// The highest true peak a loudness-targeted export may have: −1 dBTP, as streaming services ask, with room in a
+    /// compressed file for the encoder's own overshoot.
+    static func ceiling(_ settings: ExportSettings) -> Double { settings.format == .wav ? -1.1 : -1.5 }
+
+    private func begin(project: Project, media: MediaStore, settings: ExportSettings, url: URL, gain: Double = 0, limit: Double? = nil, measure: Bool = false) {
         progress = 0
         let wav = settings.format == .wav
         let size = settings.renderSize(for: project)
@@ -164,7 +186,7 @@ final class Exporter: ObservableObject {
             return
         }
         do {
-            let job = try ExportJob(built: built, settings: settings, size: size, fps: project.fps, url: url)
+            let job = try ExportJob(built: built, settings: settings, size: size, fps: project.fps, url: url, gainDB: gain, limitDB: limit)
             self.job = job
             state = .running
             job.run(progress: { [weak self] p in
@@ -180,6 +202,12 @@ final class Exporter: ObservableObject {
                     Upscaler.shared.purge()
                     if let error {
                         self.state = (error as? ExportJob.Cancelled) != nil ? .idle : .failed(error.localizedDescription)
+                    } else if measure {
+                        // What the file came out at, to say so (and whether the target was met).
+                        let reached = await Task.detached(priority: .userInitiated) { LoudnessMeter.measure(file: url) }.value
+                        self.reached = reached
+                        self.progress = 1
+                        self.state = .done(url)
                     } else {
                         self.progress = 1
                         self.state = .done(url)
@@ -204,7 +232,16 @@ final class ExportQueue: ObservableObject {
         let project: Project
         let settings: ExportSettings
         var status = Status.waiting
+        /// The finished file's loudness, when it had a target.
+        var reached: LoudnessMeter.Result?
         var name: String { url.lastPathComponent }
+
+        /// "−14.0 LUFS", and the target when it was missed by more than a little (on near-silent sound, say).
+        var loudnessNote: String? {
+            guard let target = settings.loudness, let reached else { return nil }
+            let got = String(format: "%.1f LUFS", reached.lufs).replacingOccurrences(of: "-", with: "−")
+            return abs(reached.lufs - target) > 1 ? got + " (target \(Int(target.rounded())))".replacingOccurrences(of: "-", with: "−") : got
+        }
     }
 
     @Published private(set) var items: [Item] = []
@@ -271,7 +308,9 @@ final class ExportQueue: ObservableObject {
         guard let i = items.firstIndex(where: { $0.status == .running }) else { return }
         switch exporter.state {
         case .running: return
-        case .done: items[i].status = .done
+        case .done:
+            items[i].reached = exporter.reached
+            items[i].status = .done
         case .failed(let message): items[i].status = .failed(message)
         case .idle: items[i].status = .cancelled
         }
@@ -308,7 +347,67 @@ final class ExportJob {
     private var hdr = false
     var cancelled = false
 
-    init(built: BuiltTimeline, settings: ExportSettings, size: CGSize, fps: Double, url: URL) throws {
+    /// Set: the sound goes through a true-peak limiter with this ceiling (dBTP) on its way to the file.
+    private var limiter: PeakLimiter?
+    /// Gain put on the sound on its way to the file (a loudness target's), before the limiter.
+    private var gain: Float = 1
+    /// The sound is read as floats and worked on (gain, limiter) before it's written.
+    private var processing = false
+    private var limitedFormat: CMAudioFormatDescription?
+
+    /// Where the limited sound started, and how many frames of it have gone out.
+    private var limitedStart: CMTime?
+    private var limitedFrames = 0
+
+    /// A buffer of sound through the limiter: as many frames as went in, from `latency` frames earlier.
+    private func limited(_ sample: CMSampleBuffer) -> CMSampleBuffer? {
+        guard let block = CMSampleBufferGetDataBuffer(sample) else { return nil }
+        if limitedStart == nil { limitedStart = CMSampleBufferGetPresentationTimeStamp(sample) }
+        let length = CMBlockBufferGetDataLength(block)
+        var data = [Float](repeating: 0, count: length / 4)
+        data.withUnsafeMutableBytes { _ = CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: $0.baseAddress!) }
+        if gain != 1 { for k in data.indices { data[k] *= gain } }
+        limiter?.process(&data)
+        // The first `latency` frames out are the limiter filling up: silence from before the start, dropped.
+        let skip = max(0, (limiter?.latency ?? 0) - limitedFrames) * 2
+        limitedFrames += data.count / 2
+        guard skip < data.count else { return nil }
+        return floatBuffer(Array(data[skip...]))
+    }
+
+    private func limitedTail() -> CMSampleBuffer? {
+        guard var l = limiter, limitedStart != nil else { return nil }
+        let rest = l.flush()
+        limiter = l
+        // The flush gives the last `latency` frames read; as many come out as went in, so whatever hasn't gone out yet is
+        // at the end of it (a sound shorter than the latency has silence before it there).
+        let owed = min(rest.count, max(0, limitedFrames - emittedFrames) * 2)
+        return owed > 0 ? floatBuffer(Array(rest.suffix(owed))) : nil
+    }
+
+    /// Frames handed to the writer so far.
+    private var emittedFrames = 0
+
+    private func floatBuffer(_ data: [Float]) -> CMSampleBuffer? {
+        guard let format = limitedFormat, let start = limitedStart, !data.isEmpty else { return nil }
+        let frames = data.count / 2
+        let bytes = frames * 8
+        var block: CMBlockBuffer?
+        guard CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: bytes, blockAllocator: nil,
+                                                 customBlockSource: nil, offsetToData: 0, dataLength: bytes, flags: 0,
+                                                 blockBufferOut: &block) == noErr, let block else { return nil }
+        guard data.withUnsafeBytes({ CMBlockBufferReplaceDataBytes(with: $0.baseAddress!, blockBuffer: block, offsetIntoDestination: 0, dataLength: bytes) }) == noErr
+        else { return nil }
+        let pts = start + CMTime(value: CMTimeValue(emittedFrames), timescale: 48000)
+        emittedFrames += frames
+        var sample: CMSampleBuffer?
+        guard CMAudioSampleBufferCreateReadyWithPacketDescriptions(allocator: nil, dataBuffer: block, formatDescription: format,
+                                                                   sampleCount: frames, presentationTimeStamp: pts,
+                                                                   packetDescriptions: nil, sampleBufferOut: &sample) == noErr else { return nil }
+        return sample
+    }
+
+    init(built: BuiltTimeline, settings: ExportSettings, size: CGSize, fps: Double, url: URL, gainDB: Double = 0, limitDB: Double? = nil) throws {
         self.url = url
         duration = built.duration
         try? FileManager.default.removeItem(at: url)
@@ -361,12 +460,25 @@ final class ExportJob {
         }
 
         if built.hasAudio {
+            // Limited sound is read as floats (nothing clipped before the limiter has its say), and handed on as floats.
+            let float = limitDB != nil || gainDB != 0
+            processing = float
+            gain = Float(pow(10, gainDB / 20))
+            limiter = limitDB.map { PeakLimiter(ceilingDB: $0) }
+            if float {
+                var asbd = AudioStreamBasicDescription(mSampleRate: 48000, mFormatID: kAudioFormatLinearPCM,
+                                                       mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+                                                       mBytesPerPacket: 8, mFramesPerPacket: 1, mBytesPerFrame: 8,
+                                                       mChannelsPerFrame: 2, mBitsPerChannel: 32, mReserved: 0)
+                CMAudioFormatDescriptionCreate(allocator: nil, asbd: &asbd, layoutSize: 0, layout: nil, magicCookieSize: 0,
+                                               magicCookie: nil, extensions: nil, formatDescriptionOut: &limitedFormat)
+            }
             let pcm: [String: Any] = [
                 AVFormatIDKey: kAudioFormatLinearPCM,
                 AVSampleRateKey: 48000,
                 AVNumberOfChannelsKey: 2,
-                AVLinearPCMBitDepthKey: wav ? 24 : 16,
-                AVLinearPCMIsFloatKey: false,
+                AVLinearPCMBitDepthKey: float ? 32 : wav ? 24 : 16,
+                AVLinearPCMIsFloatKey: float,
                 AVLinearPCMIsBigEndianKey: false,
                 AVLinearPCMIsNonInterleaved: false,
             ]
@@ -379,7 +491,10 @@ final class ExportJob {
                 var stereo = AudioChannelLayout()
                 stereo.mChannelLayoutTag = kAudioChannelLayoutTag_Stereo
                 let layout = Data(bytes: &stereo, count: MemoryLayout<AudioChannelLayout>.size)
-                var settingsOut: [String: Any] = wav ? pcm : [
+                var wavOut = pcm
+                wavOut[AVLinearPCMBitDepthKey] = 24
+                wavOut[AVLinearPCMIsFloatKey] = false
+                var settingsOut: [String: Any] = wav ? wavOut : [
                     AVFormatIDKey: kAudioFormatMPEG4AAC,
                     AVSampleRateKey: 48000,
                     AVNumberOfChannelsKey: 2,
@@ -411,13 +526,36 @@ final class ExportJob {
             let (output, input) = pair
             let queue = DispatchQueue(label: "editroom.export.\(index)")
             var lastReported = -1.0
+            let limiting = processing && output is AVAssetReaderAudioMixOutput
+            // The limiter's last moments, once the sound has all been read, still to go in.
+            var tail: CMSampleBuffer?
+            var tailDone = false
             group.enter()
             input.requestMediaDataWhenReady(on: queue) { [weak self] in
                 while input.isReadyForMoreMediaData {
-                    guard let self, !self.cancelled, let sample = output.copyNextSampleBuffer() else {
+                    guard let self, !self.cancelled else {
                         input.markAsFinished()
                         group.leave()
                         return
+                    }
+                    if let t = tail {
+                        tail = nil
+                        tailDone = true
+                        if !input.append(t) { input.markAsFinished(); group.leave(); return }
+                        continue
+                    }
+                    guard var sample = output.copyNextSampleBuffer() else {
+                        if limiting, !tailDone, let t = self.limitedTail() {
+                            tail = t
+                            continue
+                        }
+                        input.markAsFinished()
+                        group.leave()
+                        return
+                    }
+                    if limiting {
+                        guard let limited = self.limited(sample) else { continue }
+                        sample = limited
                     }
                     if index == 0 {
                         let p = CMSampleBufferGetPresentationTimeStamp(sample).seconds / total

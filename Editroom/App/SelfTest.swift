@@ -1471,24 +1471,42 @@ enum SelfTest {
             let spans = AudioLevels.activity(on: project.audioTracks[0].id, project: project, media: media)
             log("DUCK spans=\(spans.map { String(format: "%.2f-%.2f", $0.start, $0.end) })")
         }
-        // Loudness: a WAV exported at -14 LUFS, measured again from the file.
+        // Loudness (issue #24): exports at -14 LUFS reach it, with true peaks kept under -1 dBTP by the limiter, even when
+        // a short loud burst sits over quiet sound (the burst alone would hold plain gain 20 dB short). Measured again
+        // from the files, which keep their length.
         do {
-            var settings = ExportSettings()
-            settings.format = .wav
-            settings.loudness = -14
-            let url = outDir.appendingPathComponent("loud_14.wav")
-            _ = await export(project, media, settings, to: url)
-            let check = AVURLAsset(url: url)
-            let comp = AVMutableComposition()
-            if let src = try? await check.loadTracks(withMediaType: .audio).first, let range = try? await src.load(.timeRange),
-               let t = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
-                try? t.insertTimeRange(range, of: src, at: .zero)
+            func check(_ name: String, _ p: Project, _ format: ExportSettings.Format, limited: Bool = false) async -> Bool {
+                var settings = ExportSettings()
+                settings.format = format
+                settings.loudness = -14
+                let url = outDir.appendingPathComponent(name)
+                _ = await export(p, media, settings, to: url)
+                let m = LoudnessMeter.measure(file: url)
+                let length = (try? await AVURLAsset(url: url).load(.duration).seconds) ?? 0
+                // Limited: the burst is held right at the ceiling, not just turned down with everything else.
+                let good = m.map { abs($0.lufs + 14) < 0.6 && $0.truePeakDB <= -0.95 && (!limited || $0.truePeakDB > -2.5) } ?? false
+                // A WAV is as long as the sound (a picture-only end isn't in it).
+                let sound = p.clips.filter { $0.kind == .audio || $0.kind == .video }.map(\.end).max() ?? p.duration
+                let whole = abs(length - (format == .wav ? sound : p.duration)) < (format == .wav ? 0.002 : 0.05)
+                log("LOUDNESS \(name) \(good && whole ? "OK" : "FAIL") lufs=\(m.map { String(format: "%.2f", $0.lufs) } ?? "-") truePeak=\(m.map { String(format: "%.2f", $0.truePeakDB) } ?? "-") length=\(String(format: "%.3f", length))/\(String(format: "%.3f", p.duration))")
+                return good && whole
             }
-            let measured = LoudnessMeter.measure(BuiltTimeline(composition: comp, videoComposition: AVMutableVideoComposition(),
-                                                               audioMix: nil, duration: 0, signature: 0, hasAudio: true))
-            let good = measured.map { abs($0.lufs + 14) < 0.6 || $0.peakDB > -1.3 } ?? false
-            log("LOUDNESS \(good ? "OK" : "FAIL") lufs=\(measured.map { String(format: "%.2f", $0.lufs) } ?? "-") peak=\(measured.map { String(format: "%.2f", $0.peakDB) } ?? "-")")
-            ok = ok && good
+            ok = await check("loud_14.wav", project, .wav) && ok
+            if let tone = project.assets.first(where: { $0.kind == .audio }) {
+                var p = Project()
+                p.assets = project.assets
+                var quiet = Clip(trackID: p.audioTracks[0].id, kind: .audio, assetID: tone.id, start: 0, duration: min(4, tone.duration))
+                quiet.gainDB = -24
+                let burst = Clip(trackID: p.audioTracks[1].id, kind: .audio, assetID: tone.id, start: 2, duration: 0.1)
+                p.clips = [quiet, burst]
+                if let m = CompositionBuilder.build(project: p, media: media, renderSize: CGSize(width: 16, height: 16), includeVideo: false, includeAudio: true),
+                   let plain = LoudnessMeter.measure(m) {
+                    log(String(format: "LOUDNESS burst before: %.2f LUFS, true peak %.2f (plain gain to -14 would peak at %+.2f)",
+                               plain.lufs, plain.truePeakDB, plain.truePeakDB - 14 - plain.lufs))
+                }
+                ok = await check("loud_burst.wav", p, .wav, limited: true) && ok
+                ok = await check("loud_burst.mp4", p, .mp4, limited: true) && ok
+            }
         }
         // Text and solids land in the first open spot: a free track at the playhead, else the next gap.
         do {
