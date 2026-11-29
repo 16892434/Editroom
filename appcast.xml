@@ -3,19 +3,18 @@
   <channel>
     <title>Editroom</title>
     <item>
-      <title>Version 1.1.3</title>
-      <pubDate>Sat, 28 Nov 2026 19:24:05 +0000</pubDate>
-      <sparkle:version>17</sparkle:version>
-      <sparkle:shortVersionString>1.1.3</sparkle:shortVersionString>
+      <title>Version 1.1.4</title>
+      <pubDate>Sun, 29 Nov 2026 05:26:07 +0000</pubDate>
+      <sparkle:version>18</sparkle:version>
+      <sparkle:shortVersionString>1.1.4</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-      <link>https://github.com/robbietilton/Editroom/releases/tag/v1.1.3</link>
-      <changes><![CDATA[Titles: outline and drop shadow, a cleaner Text section, and Helvetica as the default font.
-Magic: fixed Claude not editing when Claude Code is set to plan mode.
-Playback: fixed the viewer sometimes freezing after jumping around the timeline while playing.
-Captions: they now show as soon as a project opens, and the caption field shows when you're typing in it.
-Alerts: clicking outside an alert no longer beeps.
-Settings: ⌘W closes Settings, and ChatGPT now comes first in Settings › Magic.]]></changes>
-      <enclosure url="https://github.com/robbietilton/Editroom/releases/download/v1.1.3/Editroom.dmg" sparkle:edSignature="y9uK4SMsxuF7oS/A4FA1aRXquGjngM76ULLbWotrrcocsT3MW3OEwvQzhUxVndVuOL3G3KWI585g2XXFmHLQCA==" length="12627084" type="application/octet-stream"/>
+      <link>https://github.com/robbietilton/Editroom/releases/tag/v1.1.4</link>
+      <changes><![CDATA[Effects: Color, Hue/Saturation, Levels, Mask and Green Screen, added from the + in the Inspector to one clip or several.
+Copy and paste: ⌥⌘C and ⌥⌘V copy a clip's properties; Copy Grade copies its Color, Hue/Saturation and Levels.
+Transitions: add them to several clips at once, drag their edges to change length, and the sound crossfades too.
+Transitions: dissolves trim the incoming clip to make room when there isn't enough footage, like Final Cut.
+Fixes: a keyframe diamond, ⋯ menus in the Inspector, and steadier speed edits.]]></changes>
+      <enclosure url="https://github.com/robbietilton/Editroom/releases/download/v1.1.4/Editroom.dmg" sparkle:edSignature="sRXk1Cw1eHxdOnyqxUIvPQtNaCEhyYk6YHc5BMLM7yEeckww/KYSPVBVAH6KRhYs7WO71D78LPRO8zhW22EYBg==" length="13158559" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>
