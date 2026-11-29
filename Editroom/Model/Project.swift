@@ -182,6 +182,8 @@ struct Clip: Identifiable, Codable, Hashable {
     var dropShadow: TextShadow?
     var hueSaturation: HueSaturation?
     var levels: LevelsAdjust?
+    /// Audio Enhance, on a sound clip.
+    var audioEnhance: AudioEnhance?
 
     var isFreeze: Bool { freeze == true }
     var playsBackwards: Bool { reversed == true }
@@ -365,6 +367,20 @@ struct LevelsAdjust: Codable, Hashable {
         if abs(x - (black + white) / 2) <= 0.5 { return nil }
         let u = (x - black) / max(white - black, 1e-6)
         return min(max(log(u) / log(0.5), Self.midtoneRange.lowerBound), Self.midtoneRange.upperBound)
+    }
+}
+
+/// Audio Enhance, as Adobe's Enhance Speech: the voice cleaned of everything else and polished. `speech` (0-100) is how
+/// polished (0 just cleaned, 100 the whole polish), `background` (0-100) how much of everything else is kept.
+struct AudioEnhance: Codable, Hashable {
+    var on = true
+    var speech = 50.0
+    var background = 10.0
+
+    /// What each of a file's three made-ahead sounds plays at: the polished voice, the voice as it was, and the rest.
+    var mix: (polished: Double, voice: Double, rest: Double) {
+        let s = min(max(speech, 0), 100) / 100
+        return (s, 1 - s, min(max(background, 0), 100) / 100)
     }
 }
 

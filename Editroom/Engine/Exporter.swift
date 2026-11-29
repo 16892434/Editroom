@@ -110,12 +110,13 @@ final class Exporter: ObservableObject {
         let project = settings.output(whole)
         progress = 0
         reached = nil
-        if media.needsReversedAudio(project) {
-            // Reversed clips' sound is still being made: wait for it first.
+        if media.needsReversedAudio(project) || media.needsEnhancedAudio(project) {
+            // Reversed or enhanced clips' sound is still being made: wait for it first.
             state = .running
             measuringCancelled = false
             Task {
                 await media.prepareReversedAudio(for: project)
+                await media.prepareEnhancedAudio(for: project)
                 guard !measuringCancelled else { state = .idle; return }
                 state = .idle
                 start(project: project, media: media, settings: settings, url: url)

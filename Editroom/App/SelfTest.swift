@@ -381,6 +381,116 @@ enum SelfTest {
             ok = ok && pass
             ok = await export(p, media, s, to: outDir.appendingPathComponent("crossfade.wav")) && ok
         }
+        // Audio Enhance on speech with hiss and hum under it (f_speech.wav): its three sounds are made as long as the file
+        // and in time with it, and an enhanced export takes the noise out between words and keeps the speech's level.
+        if let speech = project.assets.first(where: { $0.path.hasSuffix("f_speech.wav") }) {
+            func windows(_ url: URL, _ seconds: Double = 0.05) -> [Double] {
+                guard let f = try? AVAudioFile(forReading: url),
+                      let b = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: AVAudioFrameCount(f.length)),
+                      (try? f.read(into: b)) != nil else { return [] }
+                let n = Int(b.frameLength), w = Int(f.processingFormat.sampleRate * seconds), x = b.floatChannelData![0]
+                return stride(from: 0, to: n - w, by: w).map { i in
+                    var e: Float = 0
+                    for k in i..<(i + w) { e += x[k] * x[k] }
+                    return 20 * log10(Double(sqrt(e / Float(w))) + 1e-9)
+                }
+            }
+            func quantile(_ v: [Double], _ q: Double) -> Double { let s = v.sorted(); return s.isEmpty ? 0 : s[Int(q * Double(s.count - 1))] }
+            /// How many 10 ms steps the voice is behind the original (their loudness envelopes lined up best).
+            func lag(_ a: [Double], _ b: [Double]) -> Int {
+                let a = a.map { max($0, -60) }, b = b.map { max($0, -60) }
+                return (-20...20).max { l, m in
+                    func score(_ k: Int) -> Double {
+                        var s = 0.0
+                        for i in max(0, -k)..<min(a.count, b.count - k) { s += (a[i] + 60) * (b[i + k] + 60) }
+                        return s
+                    }
+                    return score(l) < score(m)
+                } ?? 99
+            }
+            let started = Date()
+            await media.prepareEnhancedAudio(speech.id)?.value
+            let stems = AudioEnhancer.stems(for: URL(fileURLWithPath: speech.path))
+            let made = AudioEnhancer.ready(stems)
+            let source = URL(fileURLWithPath: speech.path)
+            let length = (try? AVAudioFile(forReading: source)).map { Double($0.length) / $0.processingFormat.sampleRate } ?? 0
+            let lengths = stems.all.compactMap { try? AVAudioFile(forReading: $0) }.map { Double($0.length) / $0.processingFormat.sampleRate }
+            let whole = lengths.count == 3 && lengths.allSatisfy { abs($0 - length) < 0.002 }
+            // All three in time with the file: Speech mixes the voice and the polished voice, so any slip is an echo.
+            let lags = [stems.voice, stems.polished, stems.rest].map { lag(windows(source, 0.01), windows($0, 0.01)) }
+            let behind = lags.map { abs($0) }.max() ?? 99
+            let inTime = behind == 0
+            log("AUDIO ENHANCE lag voice/polished/rest \(lags.map { "\($0 * 10)ms" }.joined(separator: "/"))")
+            // A long file stays in time all the way through (start, middle and end), not just where it was lined up.
+            var drift = "none"
+            if let long = project.assets.first(where: { $0.path.hasSuffix("g_speech_long.wav") }) {
+                await media.prepareEnhancedAudio(long.id)?.value
+                let ls = AudioEnhancer.stems(for: URL(fileURLWithPath: long.path))
+                let (o, v) = (windows(URL(fileURLWithPath: long.path), 0.01), windows(ls.polished, 0.01))
+                let parts = [0.05, 0.5, 0.9].map { f -> Int in
+                    let at = Int(Double(o.count) * f), n = 600
+                    guard at + n < min(o.count, v.count) else { return 99 }
+                    return lag(Array(o[at..<(at + n)]), Array(v[at..<(at + n)]))
+                }
+                drift = parts.map { "\($0 * 10)ms" }.joined(separator: "/")
+                if parts.contains(where: { $0 != 0 }) { log("AUDIO ENHANCE DRIFT FAIL \(drift)") ; ok = false }
+            }
+            log("AUDIO ENHANCE long file lag at start/middle/end: \(drift)")
+            // The same file three times on the timeline, from different places in it, each enhanced (and once with only the
+            // first enhanced): every clip plays its sound once, as loud as the same moment played alone.
+            if let long = project.assets.first(where: { $0.path.hasSuffix("g_speech_long.wav") }) {
+                for allEnhanced in [true, false] {
+                    var q = Project()
+                    q.assets = [long]
+                    let t = q.audioTracks[0].id
+                    var clips: [Clip] = []
+                    for (k, from) in [2.0, 20.0, 45.0].enumerated() {
+                        var c = Clip(trackID: t, kind: .audio, assetID: long.id, start: Double(k) * 6, duration: 5, sourceStart: from)
+                        if allEnhanced || k == 0 { c.audioEnhance = AudioEnhance(on: true, speech: 50, background: 10) }
+                        clips.append(c)
+                    }
+                    q.clips = clips
+                    var levels: [String] = []
+                    var settings = ExportSettings()
+                    settings.format = .wav
+                    let together = outDir.appendingPathComponent("enhance_three_\(allEnhanced).wav")
+                    _ = await export(q, media, settings, to: together)
+                    let w = windows(together)
+                    for (k, c) in clips.enumerated() {
+                        var alone = q
+                        alone.clips = [c]
+                        alone.clips[0].start = 0
+                        let solo = outDir.appendingPathComponent("enhance_solo_\(allEnhanced)_\(k).wav")
+                        _ = await export(alone, media, settings, to: solo)
+                        let ws = windows(solo)
+                        let from = k * 120 + 2, n = 90
+                        guard from + n <= w.count, n <= ws.count else { levels.append("?"); continue }
+                        let a = quantile(Array(w[from..<(from + n)]), 0.9), b = quantile(Array(ws[0..<n]), 0.9)
+                        levels.append(String(format: "%+.1f", a - b))
+                    }
+                    let fine = levels.allSatisfy { Double($0).map { abs($0) < 1 } ?? false }
+                    log("AUDIO ENHANCE THREE \(fine ? "OK" : "FAIL") all=\(allEnhanced) each clip vs alone (dB): \(levels.joined(separator: " "))")
+                    ok = ok && fine
+                }
+            }
+            var p = Project()
+            p.assets = [speech]
+            var plain = Clip(trackID: p.audioTracks[0].id, kind: .audio, assetID: speech.id, start: 0, duration: speech.duration)
+            plain.gainDB = 0
+            p.clips = [plain]
+            var settings = ExportSettings()
+            settings.format = .wav
+            let before = outDir.appendingPathComponent("enhance_off.wav"), after = outDir.appendingPathComponent("enhance_on.wav")
+            _ = await export(p, media, settings, to: before)
+            p.clips[0].audioEnhance = AudioEnhance(on: true, speech: 100, background: 0)
+            _ = await export(p, media, settings, to: after)
+            let (w0, w1) = (windows(before), windows(after))
+            let quieter = quantile(w0, 0.1) - quantile(w1, 0.1), speechKept = quantile(w1, 0.9) - quantile(w0, 0.9)
+            let pass = made && whole && inTime && quieter > 15 && abs(speechKept) < 4
+            log(String(format: "AUDIO ENHANCE %@ made=%@ whole=%@ inTime=%@ noise -%.1f dB, speech %+.1f dB, took %.1fs for %.1fs",
+                       pass ? "OK" : "FAIL", "\(made)", "\(whole)", "\(inTime)", quieter, speechKept, Date().timeIntervalSince(started), length))
+            ok = ok && pass
+        }
         // Levels' midtones, as Photoshop's middle value: 2 lifts a mid grey (x^(1/2)), black and white stay; the middle
         // line sits where the input that comes out mid-grey is, and dragging it there gives the value back; projects
         // from before it read as 1.
