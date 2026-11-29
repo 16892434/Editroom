@@ -171,7 +171,7 @@ final class MCPDraft {
                 var lookOnly = from.grade ?? ColorGrade()
                 lookOnly.look = to.grade?.look
                 if let look = to.grade?.look, lookOnly == to.grade { e.append(.look(to.id, name: look)) }
-                else { e.append(.change(to.id, "Grade") { q in if let i = q.index(of: to.id) { q.clips[i].grade = to.grade } }) }
+                else { e.append(.change(to.id, "Color") { q in if let i = q.index(of: to.id) { q.clips[i].grade = to.grade } }) }
             }
             if from.transitionIn != to.transitionIn {
                 if let t = to.transitionIn { e.append(.transition(to.id, t)) }

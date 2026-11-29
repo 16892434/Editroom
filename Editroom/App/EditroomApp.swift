@@ -283,6 +283,12 @@ struct EditroomApp: App {
                 Button("Reverse") { model.reverseSelection() }.keyboardShortcut(keys.menu(.reverse))
                     .disabled(!model.canReverse)
                 Divider()
+                Button("Copy Properties") { model.copyProperties() }
+                    .keyboardShortcut(keys.menu(.copyProperties))
+                    .disabled(!model.canCopyProperties)
+                Button("Paste Properties") { model.pasteProperties() }
+                    .keyboardShortcut(keys.menu(.pasteProperties))
+                    .disabled(!model.canPasteProperties)
                 Button("Copy Grade") { model.copyGrade() }
                     .keyboardShortcut(keys.menu(.copyGrade))
                     .disabled(!model.canCopyGrade)

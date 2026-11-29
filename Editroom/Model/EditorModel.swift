@@ -2302,6 +2302,115 @@ final class EditorModel: ObservableObject {
 
     // MARK: Copy, paste, duplicate
 
+    // MARK: Copy and paste properties
+
+    /// A clip's properties copied (⌥⌘C): the clip itself, and its sound when it's a video with its own.
+    @Published private(set) var copiedProperties: (picture: Clip?, sound: Clip?)?
+
+    /// The picked clip to copy from: one clip (a video and its own sound count as one).
+    private var propertiesSource: (picture: Clip?, sound: Clip?)? {
+        let picked = project.clips.filter { selection.contains($0.id) }
+        guard Set(picked.map { $0.linkID ?? $0.id }).count == 1, let first = picked.first else { return nil }
+        let picture = picked.first { $0.kind != .audio }
+        let sound = picked.first { $0.kind == .audio } ?? (picture == nil ? first : nil)
+        return (picture, sound)
+    }
+
+    var canCopyProperties: Bool { propertiesSource != nil }
+    var canPasteProperties: Bool { copiedProperties != nil && !project.unlocked(selection).isEmpty }
+
+    func copyProperties() {
+        guard let s = propertiesSource else { return }
+        copiedProperties = s
+    }
+
+    /// Everything about how a clip looks and sounds onto every picked clip it fits, as one undo step: Transform, Color,
+    /// Hue/Saturation, Levels, Mask, Green Screen, fades and volume. Not speed (it would change lengths) or transitions.
+    func pasteProperties() {
+        guard let copied = copiedProperties else { return }
+        let ids = project.unlocked(selection)
+        guard !ids.isEmpty else { return }
+        mutate { p in
+            for i in p.clips.indices where ids.contains(p.clips[i].id) {
+                var c = p.clips[i]
+                if c.kind == .audio {
+                    guard let s = copied.sound else { continue }
+                    c.gainDB = s.gainDB
+                    c.fadeIn = min(s.fadeIn, c.duration); c.fadeOut = min(s.fadeOut, c.duration)
+                    c.fadeInCurve = s.fadeInCurve; c.fadeOutCurve = s.fadeOutCurve
+                } else if let s = copied.picture {
+                    c.fadeIn = min(s.fadeIn, c.duration); c.fadeOut = min(s.fadeOut, c.duration)
+                    c.fadeInCurve = s.fadeInCurve; c.fadeOutCurve = s.fadeOutCurve
+                    if c.isTransformable, s.isTransformable {
+                        c.transform = s.transform
+                        c.mask = s.mask
+                    }
+                    let footage = c.kind == .video || c.kind == .image
+                    if footage, s.kind == .video || s.kind == .image {
+                        c.grade = s.grade
+                        c.hueSaturation = s.hueSaturation
+                        c.levels = s.levels
+                        c.greenScreen = s.greenScreen
+                    }
+                }
+                p.clips[i] = c
+            }
+        }
+    }
+
+    /// The picked clips that have anything to reset, or an effect to remove.
+    var canResetProperties: Bool {
+        project.clips.contains { c in
+            selection.contains(c.id) && (c.transform.map { !$0.isIdentity } ?? false || c.fadeIn > 0 || c.fadeOut > 0
+                || c.gainDB != 0 || c.grade.map { !$0.isNeutral } ?? false || c.hueSaturation.map { !$0.isNeutral } ?? false
+                || c.levels.map { !$0.isNeutral } ?? false || c.mask.map { $0 != ClipMask() } ?? false
+                || c.greenScreen.map { $0 != ChromaKey() } ?? false)
+        }
+    }
+    var canRemoveEffects: Bool {
+        project.clips.contains { c in
+            selection.contains(c.id) && (c.grade != nil || c.hueSaturation != nil || c.levels != nil || c.mask != nil
+                || c.greenScreen != nil || c.dropShadow != nil)
+        }
+    }
+
+    /// Every picked clip back to how a new one starts, keeping the effects it has (at their starting values).
+    func resetProperties() {
+        let ids = project.unlocked(selection)
+        mutate { p in
+            for i in p.clips.indices where ids.contains(p.clips[i].id) {
+                var c = p.clips[i]
+                c.transform = nil
+                c.fadeIn = 0; c.fadeOut = 0
+                c.gainDB = 0
+                if c.grade != nil { c.grade = ColorGrade() }
+                if c.hueSaturation != nil { c.hueSaturation = HueSaturation() }
+                if c.levels != nil { c.levels = LevelsAdjust() }
+                if c.mask != nil { c.mask = ClipMask() }
+                if c.greenScreen != nil { c.greenScreen = ChromaKey() }
+                p.clips[i] = c
+            }
+        }
+    }
+
+    func removeEffects() {
+        let ids = project.unlocked(selection)
+        mutate { p in
+            for i in p.clips.indices where ids.contains(p.clips[i].id) {
+                p.clips[i].grade = nil
+                p.clips[i].hueSaturation = nil
+                p.clips[i].levels = nil
+                p.clips[i].mask = nil
+                p.clips[i].greenScreen = nil
+                p.clips[i].dropShadow = nil
+            }
+        }
+    }
+
+    /// A section's values copied from a clip (its ⋯ menu), by the section's name: the whole clip is kept, and pasting
+    /// takes from it only what that section shows.
+    @Published var sectionCopies: [String: Clip] = [:]
+
     /// Copied clips, shared by every open project so they can be pasted into another tab.
     struct Clipboard {
         /// Times measured from the earliest of them.
@@ -2318,9 +2427,17 @@ final class EditorModel: ObservableObject {
 
     // MARK: Copy and paste grade
 
-    /// A grade copied from a clip, to paste onto others. Nil inside means the clip had no grade, so
-    /// pasting clears grades.
-    @Published private(set) var copiedGrade: ColorGrade??
+    /// A clip's grade: its Color, Hue/Saturation and Levels together (what "Graded" on the timeline means).
+    struct GradeCopy: Equatable {
+        var color: ColorGrade?
+        var hueSaturation: HueSaturation?
+        var levels: LevelsAdjust?
+        var isEmpty: Bool { color == nil && hueSaturation == nil && levels == nil }
+    }
+
+    /// A grade copied from a clip, to paste onto others. What the clip hadn't got is taken off where it's pasted,
+    /// so they match.
+    @Published private(set) var copiedGrade: GradeCopy?
 
     /// Selected clips that take a colour grade (video and photos: not sound, titles or solids), on unlocked tracks.
     private var gradableSelection: [Clip] {
@@ -2331,10 +2448,10 @@ final class EditorModel: ObservableObject {
     var canCopyGrade: Bool { gradableSelection.count == 1 }
     var canPasteGrade: Bool { copiedGrade != nil && !gradableSelection.isEmpty }
 
-    /// Copies the selected clip's whole grade: look and its strength, adjustments and wheels.
+    /// Copies the selected clip's grade: its Color (look, adjustments, wheels), Hue/Saturation and Levels.
     func copyGrade() {
         guard let clip = gradableSelection.first else { return }
-        copiedGrade = .some(clip.grade)
+        copiedGrade = GradeCopy(color: clip.grade, hueSaturation: clip.hueSaturation, levels: clip.levels)
     }
 
     /// Gives every selected clip the copied grade, replacing theirs, as one undoable edit.
@@ -2343,7 +2460,11 @@ final class EditorModel: ObservableObject {
         let ids = Set(gradableSelection.map(\.id))
         guard !ids.isEmpty else { return }
         mutate { p in
-            for i in p.clips.indices where ids.contains(p.clips[i].id) { p.clips[i].grade = copied }
+            for i in p.clips.indices where ids.contains(p.clips[i].id) {
+                p.clips[i].grade = copied.color
+                p.clips[i].hueSaturation = copied.hueSaturation
+                p.clips[i].levels = copied.levels
+            }
         }
     }
 

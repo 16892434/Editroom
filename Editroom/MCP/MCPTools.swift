@@ -94,7 +94,7 @@ enum MCPTools {
                                      "required": ["at", "text"]]]]),
             tool("split_clip", "Split clip", "Cuts a clip (and its linked clip) in two with the blade. Returns the new right-hand pieces.", ["clip_id": str("A clip's id."), "at": num("Timeline time inside the clip.")], required: ["clip_id", "at"]),
             tool("delete_clips", "Delete clips", "Deletes clips and anything linked to them.", ["clip_ids": ["type": "array", "items": ["type": "string"]], "ripple": ["type": "boolean", "description": "Close the gap left behind (default false)."]], required: ["clip_ids"]),
-            tool("set_grade", "Set grade", "Color for video and photo clips (titles and solids have their own color, not a grade). Leave out what shouldn't change.",
+            tool("set_grade", "Color", "The Color effect (look, exposure, contrast, saturation, temperature, wheels) for video and photo clips; titles and solids have their own color. Leave out what shouldn't change.",
                  ["clip_ids": ["type": "array", "items": ["type": "string"]], "look": str("A look from list_looks, a .cube file path, or \"none\"."),
                   "look_intensity": num("0...1."), "exposure": num("Stops, -2...2."), "contrast": num("-50...50."), "saturation": num("-100...100."),
                   "temperature": num("-50...50, negative is cooler."), "tint": num("-50...50, positive is toward magenta."),
@@ -793,6 +793,24 @@ enum MCPTools {
             }
             d["transform"] = t
         }
+        // Added effects (an "on": false one is kept but not drawn).
+        if let m = c.mask {
+            d["mask"] = ["on": m.on, "x": round3(m.x), "y": round3(m.y), "width": round3(m.width), "height": round3(m.height),
+                         "feather": round3(m.feather), "corners": round3(m.corners),
+                         "shadow": round3(m.shadow ?? 0)] as [String: Any]
+        }
+        if let hs = c.hueSaturation {
+            var ranges: [String: Any] = [:]
+            for (r, v) in hs.shifts where !v.isZero { ranges[r.rawValue] = ["hue": v.hue, "saturation": v.saturation, "lightness": v.lightness] }
+            d["hue_saturation"] = ["on": hs.on, "ranges": ranges] as [String: Any]
+        }
+        if let lv = c.levels { d["levels"] = ["on": lv.on, "black": lv.black, "white": lv.white] as [String: Any] }
+        if let k = c.greenScreen {
+            d["green_screen"] = ["on": k.on, "screen": k.blue ? "blue" : "green", "threshold": round3(k.threshold), "feather": round3(k.feather)] as [String: Any]
+        }
+        if let s = c.dropShadow {
+            d["drop_shadow"] = ["on": s.on, "color": hex(s.color), "opacity": round3(s.opacity), "blur": round3(s.blur), "distance": round3(s.distance)] as [String: Any]
+        }
         if let g = c.grade {
             var gd: [String: Any] = [:]
             if let look = g.look { gd["look"] = g.lookLabel; if look != g.lookLabel { gd["look_file"] = look } }
@@ -877,6 +895,14 @@ extension MCPTools {
             tool("delete_markers", "Delete markers", "Removes markers.", ["marker_ids": ["type": "array", "items": ["type": "string"]], "all": ["type": "boolean", "description": "Remove every marker."]]),
             tool("set_in_out", "Set in and out", "The in/out range: what Loop plays and what export can be limited to (range_only).",
                  ["in": num("Timeline seconds."), "out": num("Timeline seconds."), "clear": ["type": "boolean", "description": "Remove the range."]]),
+            tool("set_effects", "Hue/saturation, levels, mask and green screen",
+                 "Effects on a video, photo or solid. hue_saturation (video and photos): Photoshop's Hue/Saturation, for all colors (range master) or one range of them. levels (video and photos): black and white points, 0...255. mask: a rectangle on the clip's picture (before set_transform moves and scales it, so it goes with it), corners 100 for fully round (a circle when square), a shadow under it; a rounded mask with a shadow plus a smaller scale makes a picture-in-picture. green_screen: takes the green (or blue) screen out of the picture, showing what's on the tracks below. Give an object to add or change one (leave out what shouldn't change); {\"remove\": true} takes it off.",
+                 ["clip_id": str("A video, photo or solid clip's id."),
+                  "hue_saturation": ["type": "object", "description": "remove (true takes it off), on (boolean), range (master, reds, yellows, greens, cyans, blues or magentas; default master), hue (degrees, -180...180), saturation (-100...100), lightness (-100...100). Each range keeps its own values."],
+                  "levels": ["type": "object", "description": "remove (true takes it off), on (boolean), black (0...254: this and darker becomes black), white (1...255: this and brighter becomes white)."],
+                  "mask": ["type": "object", "description": "remove (true takes it off), on (boolean), x and y (its centre, 0...1 from the top left of the frame), width and height (0...1 of the frame), corners (0...100, 100 fully round), feather (soft edge, points for a 1080-pixel-tall frame, 0...200), shadow (0...100, a soft shadow under it; 0 none)."],
+                  "green_screen": ["type": "object", "description": "remove (true takes it off), on (boolean), screen (green or blue), threshold (0...100, how much goes; default 40), feather (0...100, how soft the edge; default 10)."]],
+                 required: ["clip_id"]),
             tool("set_transform", "Position, scale and zoom", "Moves and scales a video, photo or solid in the frame, for reframing (keeping a subject in a vertical crop, a picture-in-picture). With zoom, it animates over the clip between the full frame and this scale and framing: pushing in on a moment, or following the action in a screen recording. A title's place is set with set_title_style.",
                  ["clip_id": str("A clip's id."), "scale": num("1 fits the frame; 2 is twice as big (0.05...10). With zoom, how far in it goes (default 2)."),
                   "x": num("Offset of its centre across, as a fraction of the frame's width (0 is centred, 0.5 is the right edge)."),
@@ -1108,6 +1134,66 @@ extension MCPTools {
             }], model, who, draft)
             let r = now().playRange
             return json(["in": r.map { round3($0.start) } ?? NSNull(), "out": r.map { round3($0.end) } ?? NSNull()])
+
+        case "set_effects":
+            let c = try clipArg(args, p)
+            guard c.isTransformable else { throw MCPToolError(c.kind == .text ? "Titles have their own outline and shadow: set_title_style." : "Sound has no picture.") }
+            var mask = c.mask, key = c.greenScreen, shadow = c.dropShadow
+            func removes(_ v: Any?) -> Bool { v as? Bool == false || (v as? [String: Any])?["remove"] as? Bool == true }
+            if removes(args["mask"]) { mask = nil } else if let o = args["mask"] as? [String: Any] {
+                var m = mask ?? ClipMask()
+                m.on = o["on"] as? Bool ?? true
+                if let v = double(o["x"]) { m.x = v.clamped(to: -1...2) }
+                if let v = double(o["y"]) { m.y = v.clamped(to: -1...2) }
+                if let v = double(o["width"]) { m.width = v.clamped(to: 0.02...2) }
+                if let v = double(o["height"]) { m.height = v.clamped(to: 0.02...2) }
+                if let v = double(o["feather"]) { m.feather = v.clamped(to: 0...200) }
+                if let v = double(o["corners"]) { m.corners = v.clamped(to: 0...100) }
+                if let v = double(o["shadow"]) { m.shadow = v.clamped(to: 0...100) }
+                mask = m
+            }
+            if removes(args["green_screen"]) { key = nil } else if let o = args["green_screen"] as? [String: Any] {
+                guard c.kind != .solid else { throw MCPToolError("A solid has no screen to take out.") }
+                var k = key ?? ChromaKey()
+                k.on = o["on"] as? Bool ?? true
+                if let s = o["screen"] as? String { k.blue = s == "blue" }
+                if let v = double(o["threshold"]) { k.threshold = v.clamped(to: 0...100) }
+                if let v = double(o["feather"]) { k.feather = v.clamped(to: 0...100) }
+                key = k
+            }
+            var hueSat = c.hueSaturation, levels = c.levels
+            let footage = c.kind == .video || c.kind == .image
+            if removes(args["hue_saturation"]) { hueSat = nil } else if let o = args["hue_saturation"] as? [String: Any] {
+                guard footage else { throw MCPToolError("Hue/Saturation is for video and photos.") }
+                var v = hueSat ?? HueSaturation()
+                v.on = o["on"] as? Bool ?? true
+                let range = (o["range"] as? String).flatMap { HueSaturation.Range(rawValue: $0.lowercased()) } ?? .master
+                var sh = v.shift(range)
+                if let x = double(o["hue"]) { sh.hue = x.clamped(to: -180...180) }
+                if let x = double(o["saturation"]) { sh.saturation = x.clamped(to: -100...100) }
+                if let x = double(o["lightness"]) { sh.lightness = x.clamped(to: -100...100) }
+                v.shifts[range] = sh.isZero ? nil : sh
+                hueSat = v
+            }
+            if removes(args["levels"]) { levels = nil } else if let o = args["levels"] as? [String: Any] {
+                guard footage else { throw MCPToolError("Levels is for video and photos.") }
+                var v = levels ?? LevelsAdjust()
+                v.on = o["on"] as? Bool ?? true
+                if let x = double(o["black"]) { v.black = x.clamped(to: 0...254) }
+                if let x = double(o["white"]) { v.white = x.clamped(to: 1...255) }
+                if v.white <= v.black { v.white = min(255, v.black + 1) }
+                levels = v
+            }
+            let (m, k, s, hs, lv) = (mask, key, shadow, hueSat, levels)
+            try await perform([.change(c.id, "Effects") { q in
+                guard let i = q.index(of: c.id) else { return }
+                q.clips[i].mask = m
+                q.clips[i].greenScreen = k
+                q.clips[i].dropShadow = s
+                q.clips[i].hueSaturation = hs
+                q.clips[i].levels = lv
+            }], model, who, draft)
+            return json(clipsJSON([c.id], now()))
 
         case "set_transform":
             let c = try clipArg(args, p)

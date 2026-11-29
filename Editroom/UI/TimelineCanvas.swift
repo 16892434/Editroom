@@ -1111,8 +1111,12 @@ final class TimelineCanvas: NSView {
                     }
                 })
             }
+            // Everything about the clip, then just its grade (Color, Hue/Saturation and Levels).
+            menu.addItem(.separator())
+            let groups = Set(model.project.clips.filter { model.selection.contains($0.id) }.map { $0.linkID ?? $0.id }).count
+            menu.addItem(ActionItem("Copy Properties", enabled: model.canCopyProperties) { model.copyProperties() })
+            menu.addItem(ActionItem(groups > 1 ? "Paste Properties to \(groups) Clips" : "Paste Properties", enabled: model.canPasteProperties) { model.pasteProperties() })
             if h.clip.kind != .audio {
-                menu.addItem(.separator())
                 menu.addItem(ActionItem("Copy Grade", enabled: model.canCopyGrade) { model.copyGrade() })
                 let count = model.project.clips.filter { model.selection.contains($0.id) && $0.kind != .audio }.count
                 menu.addItem(ActionItem(count > 1 ? "Paste Grade to \(count) Clips" : "Paste Grade", enabled: model.canPasteGrade) { model.pasteGrade() })
@@ -1758,7 +1762,7 @@ final class TimelineCanvas: NSView {
         case .video:
             if thumbs, let asset { drawFilmstrip(c, asset: asset, in: r, visible: visible, ctx: ctx) }
         case .image:
-            if thumbs, let img = model.media.still(c.assetID).map({ graded($0, c.grade) }) {
+            if thumbs, let img = model.media.still(c.assetID).map({ graded($0, c) }) {
                 let tileW = max(20, r.height * CGFloat(img.width) / CGFloat(max(1, img.height)))
                 var tx = r.minX + floor(max(0, visible.minX - r.minX) / tileW) * tileW
                 ctx.setAlpha(alpha * 0.85)
@@ -1796,14 +1800,20 @@ final class TimelineCanvas: NSView {
             (label as NSString).draw(at: CGPoint(x: lx, y: r.minY + 2.5), withAttributes: Self.labelAttrs)
             // A graded clip says so, and which Look: "● Warm film", or "● Graded" for adjustments only. A grade
             // that's off is still there, faint and struck through, so it isn't forgotten.
-            if let grade = c.grade, !grade.isNeutral, c.kind != .audio {
+            // Color, Hue/Saturation and Levels all count: "Graded" means the clip's colour has been changed. Faint only
+            // when every one of them is switched off.
+            let colorGrade = c.grade.flatMap { $0.isNeutral ? nil : $0 }
+            let hueSat = c.hueSaturation.flatMap { $0.isNeutral ? nil : $0 }
+            let lv = c.levels.flatMap { $0.isNeutral ? nil : $0 }
+            if c.kind != .audio, colorGrade != nil || hueSat != nil || lv != nil {
+                let allOff = (colorGrade.map { $0.off } ?? true) && (hueSat.map { !$0.on } ?? true) && (lv.map { !$0.on } ?? true)
                 let x = lx + (label as NSString).size(withAttributes: Self.labelAttrs).width + 9
                 ctx.saveGState()
-                if grade.off { ctx.setAlpha(0.45) }
+                if allOff { ctx.setAlpha(0.45) }
                 drawGradeWheel(center: CGPoint(x: x + 4.5, y: r.minY + 9.5), radius: 4.5, ctx: ctx)
-                let tag = grade.look != nil ? grade.lookLabel : "Graded"
+                let tag = colorGrade?.look != nil ? colorGrade!.lookLabel : "Graded"
                 var attrs = Self.labelAttrs
-                if grade.off { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+                if allOff { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
                 (tag as NSString).draw(at: CGPoint(x: x + 13, y: r.minY + 2.5), withAttributes: attrs)
                 ctx.restoreGState()
             }
@@ -1918,21 +1928,30 @@ final class TimelineCanvas: NSView {
 
     private struct GradedKey: Hashable {
         let image: ObjectIdentifier
-        let grade: ColorGrade
+        let grade: ColorGrade?
+        let hueSaturation: HueSaturation?
+        let levels: LevelsAdjust?
     }
 
     /// Thumbnails with their clip's grade applied, so the timeline shows clips as they'll look.
     private var gradedThumbs: [GradedKey: (source: CGImage, graded: CGImage)] = [:]
 
-    /// A thumbnail with a grade applied: the same colour cube the viewer and export use.
-    private func graded(_ img: CGImage, _ grade: ColorGrade?) -> CGImage {
-        guard let grade, let cube = GradeBaker.cube(for: grade) else { return img }
-        let key = GradedKey(image: ObjectIdentifier(img), grade: grade)
+    /// A thumbnail as the clip will look: its Color, then Hue/Saturation and Levels, with the same colour tables the
+    /// viewer and export use.
+    private func graded(_ img: CGImage, _ clip: Clip) -> CGImage {
+        let hs = clip.hueSaturation.flatMap { $0.on ? $0 : nil }, lv = clip.levels.flatMap { $0.on ? $0 : nil }
+        let cube = GradeBaker.cube(for: clip.grade)
+        let adjust = ClipEffects.adjustTable(hueSaturation: hs, levels: lv)
+        guard cube != nil || adjust != nil else { return img }
+        let key = GradedKey(image: ObjectIdentifier(img), grade: cube == nil ? nil : clip.grade, hueSaturation: hs, levels: lv)
         if let hit = gradedThumbs[key], hit.source === img { return hit.graded }
-        let out = CIImage(cgImage: img).applyingFilter("CIColorCube", parameters: [
-            "inputCubeDimension": GradeCube.dimension,
-            "inputCubeData": cube,
-        ])
+        var out = CIImage(cgImage: img)
+        if let cube {
+            out = out.applyingFilter("CIColorCube", parameters: ["inputCubeDimension": GradeCube.dimension, "inputCubeData": cube])
+        }
+        if let adjust {
+            out = out.applyingFilter("CIColorCube", parameters: ["inputCubeDimension": ClipEffects.adjustDimension, "inputCubeData": adjust])
+        }
         guard let result = TimelineCompositor.context.createCGImage(out, from: CGRect(x: 0, y: 0, width: img.width, height: img.height),
                                                                     format: .RGBA8, colorSpace: img.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!)
         else { return img }
@@ -1987,7 +2006,7 @@ final class TimelineCanvas: NSView {
             ctx.setAlpha(0.88)
             while x < min(r.maxX, visible.maxX), drawn < 240 {
                 let t = c.start + Double((x + tileW / 2 - r.minX) / pps)
-                if let img = frame(c.sourceTime(at: min(t, c.end))).map({ graded($0, c.grade) }) {
+                if let img = frame(c.sourceTime(at: min(t, c.end))).map({ graded($0, c) }) {
                     drawImage(img, fill: CGRect(x: x, y: r.minY, width: max(1, tileW - 1), height: r.height), ctx: ctx)
                 }
                 x += tileW
@@ -2011,7 +2030,7 @@ final class TimelineCanvas: NSView {
             let tx = r.minX + CGFloat((ts - c.sourceStart) / c.speed) * pps
             let shown = c.playsBackwards ? asset.duration - ts : ts
             let sample = c.isFreeze ? c.sourceStart : min(max(0, shown), max(0, asset.duration - 0.05))
-            if let img = model.media.thumbnail(asset: asset.id, time: sample).map({ graded($0, c.grade) }) {
+            if let img = model.media.thumbnail(asset: asset.id, time: sample).map({ graded($0, c) }) {
                 // Frames sit side by side with a 1pt dark gap, like a contact sheet.
                 drawImage(img, fill: CGRect(x: tx, y: r.minY, width: max(1, w - 1), height: r.height), ctx: ctx)
             }

@@ -141,6 +141,12 @@ struct Clip: Identifiable, Codable, Hashable {
     var ramp: SpeedRamp?
     /// A sound clip whose speech shows on the caption track.
     var captioned: Bool?
+    /// Effects added to a video, photo or solid (Add effect in the Inspector); nil until added.
+    var mask: ClipMask?
+    var greenScreen: ChromaKey?
+    var dropShadow: TextShadow?
+    var hueSaturation: HueSaturation?
+    var levels: LevelsAdjust?
 
     var isFreeze: Bool { freeze == true }
     var playsBackwards: Bool { reversed == true }
@@ -232,6 +238,84 @@ struct TransitionPlan: Hashable {
 struct ReverseSource: Codable, Hashable {
     var assetID: UUID
     var sourceStart: Double
+}
+
+/// A clip's mask: a rectangle on its picture (before Transform moves and scales it, so it goes along), with rounded
+/// corners and a soft edge, keeping what's inside it or what's outside. Position and size are fractions of the
+/// frame (centre x and y from the top left); `feather` is in points of a 1080-pixel-tall frame; `corners` is 0-100,
+/// 100 fully round (a circle when square).
+struct ClipMask: Codable, Hashable {
+    var on = true
+    var x = 0.5
+    var y = 0.5
+    var width = 0.6
+    var height = 0.6
+    /// Degrees, clockwise.
+    var rotation = 0.0
+    var feather = 0.0
+    var corners = 0.0
+    var keepOutside = false
+    /// A soft shadow under the masked picture, 0-100 (darker and softer together); nil or 0 for none.
+    var shadow: Double?
+
+    /// The shadow it casts, if any, in the drop shadow's own terms.
+    var dropShadow: TextShadow? {
+        guard let s = shadow, s > 0 else { return nil }
+        let k = min(100, s) / 100
+        return TextShadow(opacity: 0.8 * k, blur: 12 + 48 * k, distance: 4 + 14 * k)
+    }
+}
+
+/// Hue/Saturation, as in Photoshop: a shift for all colours (Master) and for each range of them, kept apart.
+struct HueSaturation: Codable, Hashable {
+    enum Range: String, Codable, CaseIterable, CodingKeyRepresentable {
+        case master, reds, yellows, greens, cyans, blues, magentas
+        var label: String { rawValue.capitalized }
+        /// The middle of the range on the colour wheel, in degrees (nil for Master: every colour).
+        var hue: Double? {
+            switch self {
+            case .master: nil
+            case .reds: 0
+            case .yellows: 60
+            case .greens: 120
+            case .cyans: 180
+            case .blues: 240
+            case .magentas: 300
+            }
+        }
+    }
+    struct Shift: Codable, Hashable {
+        /// Degrees, -180...180.
+        var hue = 0.0
+        /// -100...100.
+        var saturation = 0.0
+        /// -100...100.
+        var lightness = 0.0
+        var isZero: Bool { hue == 0 && saturation == 0 && lightness == 0 }
+    }
+    var on = true
+    var shifts: [Range: Shift] = [:]
+
+    func shift(_ r: Range) -> Shift { shifts[r] ?? Shift() }
+    var isNeutral: Bool { shifts.values.allSatisfy(\.isZero) }
+}
+
+/// Levels, as in Photoshop's input sliders: what's at `black` (0-255) or darker becomes black, at `white` or
+/// brighter becomes white, and what's between is spread out over the whole range.
+struct LevelsAdjust: Codable, Hashable {
+    var on = true
+    var black = 0.0
+    var white = 255.0
+    var isNeutral: Bool { black <= 0 && white >= 255 }
+}
+
+/// Green screen (or blue): that colour taken out of the picture. `threshold` (0-100) is how much of it goes,
+/// `feather` (0-100) how softly the edge goes from kept to taken out.
+struct ChromaKey: Codable, Hashable {
+    var on = true
+    var blue = false
+    var threshold = 40.0
+    var feather = 10.0
 }
 
 /// Scale and position of a clip within the frame.

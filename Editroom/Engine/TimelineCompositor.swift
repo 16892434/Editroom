@@ -47,6 +47,12 @@ struct RenderLayer {
     /// How the source file's picture is encoded; HDR and Log are converted to Rec.709 first.
     let color: SourceColor
     let transform: ClipTransform?
+    /// Added effects that are on (nil when there's none, or it's switched off).
+    let mask: ClipMask?
+    let greenScreen: ChromaKey?
+    let dropShadow: TextShadow?
+    /// Hue/Saturation and Levels, as one colour table (nil: neither, or both off).
+    let adjust: Data?
     /// A video layer's place in its file, for scrubbing from made-ahead frames (nil: not from them).
     let scrub: ScrubSource?
 
@@ -56,6 +62,15 @@ struct RenderLayer {
         self.cube = cube
         self.color = color
         transform = clip.transform.flatMap { $0.isIdentity ? nil : $0 }
+        // Titles and sound have no effects.
+        let effects = clip.kind == .video || clip.kind == .image || clip.kind == .solid
+        mask = effects ? clip.mask.flatMap { $0.on ? $0 : nil } : nil
+        greenScreen = effects ? clip.greenScreen.flatMap { $0.on ? $0 : nil } : nil
+        // The mask's own shadow (a Drop Shadow added before there was one is still drawn).
+        dropShadow = effects ? (mask?.dropShadow ?? clip.dropShadow.flatMap { $0.on ? $0 : nil }) : nil
+        let footage = clip.kind == .video || clip.kind == .image
+        adjust = footage ? ClipEffects.adjustTable(hueSaturation: clip.hueSaturation.flatMap { $0.on ? $0 : nil },
+                                                   levels: clip.levels.flatMap { $0.on ? $0 : nil }) : nil
         start = clip.start - plan.leadIn
         end = clip.end + plan.tailOut
         fadeStart = clip.start
@@ -291,6 +306,9 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                 let c = instruction.hdr ? CIColor(red: color.red, green: color.green, blue: color.blue, alpha: color.alpha, colorSpace: sRGB) ?? color : color
                 image = CIImage(color: c).cropped(to: frame)
             }
+            // Green screen, then the mask, on the clip's own picture (before Transform, so the mask goes with it).
+            if let key = layer.greenScreen { image = ClipEffects.key(image, key) }
+            if let mask = layer.mask { image = ClipEffects.mask(image, mask, canvas: size) }
             if let w = layer.wipe(at: t) {
                 image = image.cropped(to: CGRect(x: 0, y: 0, width: size.width * w, height: size.height))
             }
@@ -312,6 +330,17 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                 ])
                 if instruction.hdr { image = image.matchedToWorkingSpace(from: hlg) ?? image }
             }
+            // Hue/Saturation and Levels, after the grade and in the same terms (in HDR, on the HLG signal).
+            if let adjust = layer.adjust {
+                if instruction.hdr { image = image.matchedFromWorkingSpace(to: hlg) ?? image }
+                image = image.applyingFilter("CIColorCube", parameters: [
+                    "inputCubeDimension": ClipEffects.adjustDimension,
+                    "inputCubeData": adjust,
+                ])
+                if instruction.hdr { image = image.matchedToWorkingSpace(from: hlg) ?? image }
+            }
+            // Its shadow last, under what's showing of it once it's been placed.
+            if let shadow = layer.dropShadow { image = ClipEffects.shadow(image, shadow, canvas: size) }
             if opacity < 0.999 {
                 image = image.applyingFilter("CIColorMatrix", parameters: [
                     "inputAVector": CIVector(x: 0, y: 0, z: 0, w: opacity),

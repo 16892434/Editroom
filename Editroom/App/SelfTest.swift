@@ -1479,6 +1479,160 @@ enum SelfTest {
             log("GAPS+PASTE \(closed && all && pasteOK ? "OK" : "FAIL") gap=\(closed) all=\(all) paste=\(pasteOK)")
             ok = ok && closed && all && pasteOK
         }
+        // Effects: green screen takes out green (blue when asked), keeps skin; a mask keeps inside (or outside), rounds its
+        // corners; a drop shadow falls under the picture; switched off, an effect isn't drawn; older clips still open.
+        do {
+            let ctx = CIContext(options: [.workingColorSpace: NSNull(), .outputColorSpace: NSNull()])
+            func pixel(_ img: CIImage, _ x: Int, _ y: Int) -> (r: Double, g: Double, b: Double, a: Double) {
+                var px = [UInt8](repeating: 0, count: 4)
+                ctx.render(img, toBitmap: &px, rowBytes: 4, bounds: CGRect(x: x, y: y, width: 1, height: 1), format: .RGBA8, colorSpace: nil)
+                return (Double(px[0]) / 255, Double(px[1]) / 255, Double(px[2]) / 255, Double(px[3]) / 255)
+            }
+            let canvas = CGSize(width: 200, height: 100)
+            let frame = CGRect(origin: .zero, size: canvas)
+            func flat(_ r: Double, _ g: Double, _ b: Double) -> CIImage { CIImage(color: CIColor(red: r, green: g, blue: b)).cropped(to: frame) }
+            let green = ChromaKey(), blue = ChromaKey(blue: true)
+            let keyOK = pixel(ClipEffects.key(flat(0.1, 0.85, 0.15), green), 50, 50).a < 0.05
+                && pixel(ClipEffects.key(flat(0.8, 0.6, 0.5), green), 50, 50).a > 0.95
+                && pixel(ClipEffects.key(flat(0.1, 0.2, 0.9), blue), 50, 50).a < 0.05
+                && pixel(ClipEffects.key(flat(0.1, 0.85, 0.15), blue), 50, 50).a > 0.95
+            let white = flat(1, 1, 1)
+            let inside = ClipMask(x: 0.5, y: 0.5, width: 0.5, height: 0.5)
+            let masked = ClipEffects.mask(white, inside, canvas: canvas)
+            var outside = inside; outside.keepOutside = true
+            let inverted = ClipEffects.mask(white, outside, canvas: canvas)
+            var round = inside; round.corners = 100
+            let rounded = ClipEffects.mask(white, round, canvas: canvas)
+            // The mask is 100×50 at the middle (50...150 across, 25...75 up); its corner at (52, 27).
+            let maskOK = pixel(masked, 100, 50).a > 0.95 && pixel(masked, 10, 10).a < 0.05
+                && pixel(inverted, 100, 50).a < 0.05 && pixel(inverted, 10, 10).a > 0.95
+                && pixel(masked, 52, 27).a > 0.95 && pixel(rounded, 52, 27).a < 0.05 && pixel(rounded, 100, 50).a > 0.95
+            // A white 40×40 picture in the middle, its shadow 10 below (Core Image's y runs up), half strength.
+            let square = CIImage(color: .white).cropped(to: CGRect(x: 80, y: 30, width: 40, height: 40))
+            let shadow = TextShadow(opacity: 0.5, blur: 0, distance: 10 * 1080 / canvas.height)
+            let shaded = ClipEffects.shadow(square, shadow, canvas: canvas)
+            let under = pixel(shaded, 100, 25)
+            let shadowOK = under.a > 0.4 && under.a < 0.6 && under.r < 0.05 && pixel(shaded, 100, 50).r > 0.95 && pixel(shaded, 100, 15).a < 0.05
+            var off = Clip(trackID: UUID(), kind: .video, start: 0, duration: 1)
+            off.mask = ClipMask(on: false); off.greenScreen = ChromaKey(); off.dropShadow = TextShadow(on: false)
+            let layer = RenderLayer(clip: off, source: .color(.black))
+            var title = Clip(trackID: UUID(), kind: .text, start: 0, duration: 1)
+            title.greenScreen = ChromaKey()
+            let offOK = layer.mask == nil && layer.greenScreen != nil && layer.dropShadow == nil
+                && RenderLayer(clip: title, source: .color(.black)).greenScreen == nil
+            let old = try? JSONDecoder().decode(Clip.self, from: JSONEncoder().encode(Clip(trackID: UUID(), kind: .video, start: 0, duration: 1)))
+            var saved = off; saved.mask = inside
+            let opens = old?.mask == nil && old?.greenScreen == nil && old?.dropShadow == nil
+                && (try? JSONDecoder().decode(Clip.self, from: JSONEncoder().encode(saved)))?.mask == inside
+            // Feathered, the fade sits inside the edge: nothing past it, faint just inside, whole in the middle. A mask past
+            // the picture's own edge (a 100×100 picture in the middle) fades at that edge too, rather than stopping hard.
+            var soft = inside; soft.feather = 10 * 1080 / canvas.height
+            let feathered = ClipEffects.mask(white, soft, canvas: canvas)
+            let picture = CIImage(color: .white).cropped(to: CGRect(x: 50, y: 0, width: 100, height: 100))
+            var wide = soft; wide.width = 0.9; wide.height = 1.2
+            let atEdge = ClipEffects.mask(picture, wide, canvas: canvas)
+            let featherOK = pixel(feathered, 48, 50).a < 0.02 && pixel(feathered, 51, 50).a < 0.3 && pixel(feathered, 100, 50).a > 0.98
+                && pixel(atEdge, 51, 50).a < 0.3 && pixel(atEdge, 100, 50).a > 0.98
+            let maskDetail = [pixel(masked, 100, 50).a, pixel(masked, 10, 10).a, pixel(inverted, 100, 50).a, pixel(inverted, 10, 10).a,
+                              pixel(masked, 52, 27).a, pixel(rounded, 52, 27).a, pixel(rounded, 100, 50).a].map { String(format: "%.2f", $0) }.joined(separator: " ")
+            // Hue/Saturation: Master saturation -100 turns a colour grey; Reds +120° turns red green and leaves blue alone.
+            // Levels: black 64 turns a dark grey black, white 191 turns a light grey white, the middle stays in the middle.
+            var grey = HueSaturation(); grey.shifts[.master] = HueSaturation.Shift(saturation: -100)
+            var redsOnly = HueSaturation(); redsOnly.shifts[.reds] = HueSaturation.Shift(hue: 120)
+            let g = ClipEffects.adjust((0.8, 0.3, 0.2), grey), turned = ClipEffects.adjust((0.9, 0.1, 0.1), redsOnly)
+            let blueKept = ClipEffects.adjust((0.1, 0.2, 0.9), redsOnly)
+            func lvl(_ v: Double) -> Double {
+                let t = ClipEffects.adjustTable(hueSaturation: nil, levels: LevelsAdjust(black: 64, white: 191))!
+                let n = ClipEffects.adjustDimension, k = Int((v * Double(n - 1)).rounded())
+                return t.withUnsafeBytes { Double($0.bindMemory(to: Float.self)[((k * n + k) * n + k) * 4]) }
+            }
+            let colorOK = abs(g.0 - g.1) < 0.01 && abs(g.1 - g.2) < 0.01 && turned.1 > turned.0 && abs(blueKept.2 - 0.9) < 0.01
+                && lvl(0.2) < 0.01 && lvl(0.8) > 0.99 && abs(lvl(0.5) - 0.5) < 0.06
+                && ClipEffects.adjustTable(hueSaturation: HueSaturation(), levels: LevelsAdjust()) == nil
+                && (try? JSONDecoder().decode(HueSaturation.self, from: JSONEncoder().encode(redsOnly))) == redsOnly
+            let effectsOK = keyOK && maskOK && featherOK && shadowOK && offOK && opens && colorOK
+            log("EFFECTS \(effectsOK ? "OK" : "FAIL") key=\(keyOK) mask=\(maskOK) (\(maskDetail)) feather=\(featherOK) (\([pixel(feathered, 48, 50).a, pixel(feathered, 51, 50).a, pixel(feathered, 100, 50).a, pixel(atEdge, 51, 50).a].map { String(format: "%.2f", $0) }.joined(separator: " "))) shadow=\(shadowOK) (under a=\(String(format: "%.2f", under.a))) off=\(offOK) opens=\(opens) hueSatLevels=\(colorOK)")
+            ok = ok && effectsOK
+        }
+        // Copy and paste properties: a video's transform, Color, Levels, Mask and fade, and its sound's volume, onto two
+        // other videos with their sound (one undo step, speed left as it was); Reset All keeps the effects at their
+        // starting values; Remove All Effects takes them off.
+        do {
+            var p = Project()
+            let v = p.videoTracks[0].id, au = p.audioTracks[0].id
+            func pair(_ at: Double) -> [Clip] {
+                let link = UUID()
+                return [Clip(trackID: v, kind: .video, start: at, duration: 2, linkID: link), Clip(trackID: au, kind: .audio, start: at, duration: 2, linkID: link)]
+            }
+            var src = pair(0), b = pair(3), c = pair(6)
+            var tf = ClipTransform(); tf.scale = 0.5
+            src[0].transform = tf
+            var g = ColorGrade(); g.exposure = 0.5
+            src[0].grade = g
+            src[0].levels = LevelsAdjust(black: 20, white: 230)
+            src[0].mask = ClipMask(corners: 40)
+            src[0].fadeIn = 0.5
+            src[1].gainDB = -6
+            b[0].speed = 2
+            p.clips = src + b + c
+            let m = EditorModel()
+            m.load(p, url: nil)
+            m.selection = [src[0].id, src[1].id]
+            let canCopy = m.canCopyProperties
+            m.copyProperties()
+            m.selection = Set((b + c).map(\.id))
+            m.pasteProperties()
+            let bv = m.project.clip(b[0].id), cv = m.project.clip(c[0].id), ca = m.project.clip(c[1].id)
+            let pasted = bv?.transform == tf && bv?.grade == g && bv?.levels == src[0].levels && cv?.mask == src[0].mask
+                && cv?.fadeIn == 0.5 && ca?.gainDB == -6 && bv?.speed == 2
+            m.undo()
+            let undone = m.project.clip(b[0].id)?.grade == nil && m.project.clip(c[1].id)?.gainDB == 0
+            m.selection = [src[0].id]
+            m.resetProperties()
+            let r = m.project.clip(src[0].id)
+            let reset = r?.transform == nil && r?.grade == ColorGrade() && r?.levels == LevelsAdjust() && r?.mask == ClipMask() && r?.fadeIn == 0
+            m.removeEffects()
+            let r2 = m.project.clip(src[0].id)
+            let removed = r2?.grade == nil && r2?.levels == nil && r2?.mask == nil
+            let propsOK = canCopy && pasted && undone && reset && removed
+            log("PROPERTIES \(propsOK ? "OK" : "FAIL") copy=\(canCopy) paste=\(pasted) undo=\(undone) reset=\(reset) remove=\(removed)")
+            ok = ok && propsOK
+        }
+        // Effects through the whole pipeline: a picture-in-picture (half size, rounded mask with its shadow) over a red solid:
+        // the solid shows round it, and the shadow darkens it just under the picture.
+        do {
+            let clipURL = mediaDir.appendingPathComponent("a_clip.mp4")
+            var p = Project()
+            p.settingsLocked = true
+            p.width = 1280; p.height = 720; p.fps = 30
+            let m = EditorModel()
+            m.load(p, url: nil)
+            let got: [MediaAsset] = await withCheckedContinuation { c in m.importFiles([clipURL], offerMatch: false) { c.resume(returning: $0) } }
+            if let a = got.first {
+                m.mutate { q in
+                    var solid = Clip(trackID: q.videoTracks[0].id, kind: .solid, start: 0, duration: 2)
+                    solid.color = RGBA(r: 1, g: 0, b: 0, a: 1)
+                    var pip = Clip(trackID: q.videoTracks[1].id, kind: .video, assetID: a.id, start: 0, duration: 2)
+                    var tf = ClipTransform(); tf.scale = 0.5
+                    pip.transform = tf
+                    // The mask's own shadow (Mask › Shadow).
+                    pip.mask = ClipMask(corners: 30, shadow: 100)
+                    q.clips = [solid, pip]
+                }
+                var pipOK = false, detail = ""
+                if let img = await m.snapshot(at: 0.5)?.cgImage(forProposedRect: nil, context: nil, hints: nil),
+                   let data = img.dataProvider?.data, let bytes = CFDataGetBytePtr(data) {
+                    let bpr = img.bytesPerRow, bpp = img.bitsPerPixel / 8
+                    func sum(_ x: Int, _ y: Int) -> Int { (0..<3).map { Int(bytes[y * bpr + x * bpp + $0]) }.reduce(0, +) }
+                    // 640×360: the masked picture spans about 224...416 across and 126...234 down; its shadow falls 10 below.
+                    let corner = sum(10, 10), shadowed = sum(320, 242), far = sum(320, 330)
+                    pipOK = abs(corner - 255) < 40 && abs(far - 255) < 40 && shadowed < 190
+                    detail = "corner \(corner) under \(shadowed) far \(far)"
+                }
+                log("EFFECTS PIP \(pipOK ? "OK" : "FAIL") \(detail)")
+                ok = ok && pipOK
+            }
+        }
         // Titles: an outline and a shadow draw round and under the letters (wider image, dark pixels past the
         // white ones); projects from before them still open; off is as if there were none.
         do {

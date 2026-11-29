@@ -109,7 +109,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
     case undo, redo
     case playPause, stepBack, stepForward, previousEdit, nextEdit, goToStart, goToEnd, loop, fullScreenViewer
     case selectTool, cutTool
-    case split, addDissolve, detachAudio, duplicate, freezeFrame, reverse, copyGrade, pasteGrade, delete, rippleDelete, rippleTrimStart, rippleTrimEnd, addText, revealInMedia
+    case split, addDissolve, detachAudio, duplicate, freezeFrame, reverse, copyProperties, pasteProperties, copyGrade, pasteGrade, delete, rippleDelete, rippleTrimStart, rippleTrimEnd, addText, revealInMedia
     case addMarker, setIn, setOut, clearInOut
     case zoomIn, zoomOut, zoomToFit, snapping, sticky, skimming, audioScrubbing
 
@@ -146,6 +146,8 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
         case .duplicate: "Duplicate"
         case .freezeFrame: "Freeze Frame"
         case .reverse: "Reverse"
+        case .copyProperties: "Copy Properties"
+        case .pasteProperties: "Paste Properties"
         case .copyGrade: "Copy Grade"
         case .pasteGrade: "Paste Grade"
         case .delete: "Delete"
@@ -179,7 +181,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
         case .undo, .redo: .edit
         case .playPause, .stepBack, .stepForward, .previousEdit, .nextEdit, .goToStart, .goToEnd, .loop, .fullScreenViewer: .playback
         case .selectTool, .cutTool: .tools
-        case .split, .addDissolve, .detachAudio, .duplicate, .freezeFrame, .reverse, .copyGrade, .pasteGrade, .delete, .rippleDelete, .rippleTrimStart, .rippleTrimEnd, .addText, .revealInMedia: .clip
+        case .split, .addDissolve, .detachAudio, .duplicate, .freezeFrame, .reverse, .copyProperties, .pasteProperties, .copyGrade, .pasteGrade, .delete, .rippleDelete, .rippleTrimStart, .rippleTrimEnd, .addText, .revealInMedia: .clip
         case .addMarker, .setIn, .setOut, .clearInOut: .mark
         case .zoomIn, .zoomOut, .zoomToFit, .snapping, .sticky, .skimming, .audioScrubbing: .view
         }
@@ -225,8 +227,11 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
         case .duplicate: [.cmd("d", shift: true)]
         case .freezeFrame: [KeyCombo("f", option: true)]
         case .reverse: [KeyCombo("r", option: true)]
-        case .copyGrade: [.cmd("c", option: true)]
-        case .pasteGrade: [.cmd("v", option: true)]
+        // As in Final Cut (Paste Attributes); Copy and Paste Grade have no shortcut unless one's set.
+        case .copyProperties: [.cmd("c", option: true)]
+        case .pasteProperties: [.cmd("v", option: true)]
+        case .copyGrade: []
+        case .pasteGrade: []
         case .delete: [KeyCombo("delete"), KeyCombo("forwardDelete")]
         case .rippleDelete: [KeyCombo("delete", shift: true), KeyCombo("forwardDelete", shift: true)]
         case .rippleTrimStart: [KeyCombo("q")]

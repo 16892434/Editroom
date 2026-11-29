@@ -820,7 +820,7 @@ final class MagicShow: NSObject {
 
         backdrop.backgroundColor = Theme.NS.panel.cgColor
         backdrop.opacity = 0
-        for (layer, text, x, size, color) in [(backdropTitle, "Grade", 16.0, 13.0, Theme.NS.text), (backdropCount, "", 0.0, 11.0, Theme.NS.textDim)] {
+        for (layer, text, x, size, color) in [(backdropTitle, "Color", 16.0, 13.0, Theme.NS.text), (backdropCount, "", 0.0, 11.0, Theme.NS.textDim)] {
             layer.contentsScale = scale
             layer.string = text
             layer.font = NSFont.systemFont(ofSize: size, weight: x > 0 ? .semibold : .medium)

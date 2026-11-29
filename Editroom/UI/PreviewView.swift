@@ -163,6 +163,10 @@ struct PreviewView: View {
                     if let s = source.current {
                         SourceFrame(current: s).frame(width: w, height: h)
                     }
+                    // The picked clip's mask, to size, move and turn, while it's stopped.
+                    if let c = clip, c.isTransformable, let m = c.mask, m.on, !model.isPlaying, source.current == nil {
+                        MaskHandles(model: model, clip: c, mask: m, w: w, h: h)
+                    }
                 }
                 .frame(width: w, height: h, alignment: .topLeading)
                 .coordinateSpace(name: "viewer")
@@ -210,6 +214,122 @@ struct PreviewView: View {
                             model.commitLive()
                         }
                 )
+    }
+}
+
+/// A clip's mask in the viewer: its outline, a dot on each edge to size it (from its middle, snapping to a square),
+/// and a dot in the middle to move it over the picture. They follow the clip as Transform places it.
+private struct MaskHandles: View {
+    let model: EditorModel
+    let clip: Clip
+    let mask: ClipMask
+    let w: CGFloat
+    let h: CGFloat
+    @State private var start: ClipMask?
+
+    /// Where the clip's picture is placed now: its scale, and its offset as a fraction of the frame.
+    private var placed: (scale: CGFloat, dx: CGFloat, dy: CGFloat) {
+        guard let t = clip.transform?.at(model.playhead - clip.start) else { return (1, 0, 0) }
+        return (CGFloat(t.scale), CGFloat(t.x) * w, CGFloat(t.y) * h)
+    }
+
+    /// A point on the clip's picture (fractions of the frame) where it shows in the viewer.
+    private func view(_ px: Double, _ py: Double) -> CGPoint {
+        let p = placed
+        return CGPoint(x: w / 2 + (CGFloat(px) * w - w / 2) * p.scale + p.dx,
+                       y: h / 2 + (CGFloat(py) * h - h / 2) * p.scale + p.dy)
+    }
+
+    /// A point in the mask's own frame (unturned, from its centre, in viewer points at the picture's size) where it shows.
+    private func local(_ lx: CGFloat, _ ly: CGFloat) -> CGPoint {
+        let a = mask.rotation * .pi / 180
+        let rx = lx * cos(a) - ly * sin(a), ry = lx * sin(a) + ly * cos(a)
+        let c = view(mask.x, mask.y), s = placed.scale
+        return CGPoint(x: c.x + rx * s, y: c.y + ry * s)
+    }
+
+    var body: some View {
+        let hw = CGFloat(mask.width) * w / 2, hh = CGFloat(mask.height) * h / 2
+        let square = abs(hw - hh) < 0.25
+        let corners = [local(-hw, -hh), local(hw, -hh), local(hw, hh), local(-hw, hh)]
+        ZStack(alignment: .topLeading) {
+            // A perfect square: solid, in the timeline's snapping yellow.
+            Path { p in p.addLines(corners); p.closeSubpath() }
+                .stroke(square ? snap : Color.white.opacity(0.9), style: StrokeStyle(lineWidth: square ? 1.5 : 1, dash: square ? [] : [4, 3]))
+                .allowsHitTesting(false)
+            // Sizing: each edge from the middle, the opposite edge moving with it.
+            dot(local(hw, 0)) { d in resize(d, dx: 1, dy: 0) }
+            dot(local(-hw, 0)) { d in resize(d, dx: -1, dy: 0) }
+            dot(local(0, hh)) { d in resize(d, dx: 0, dy: 1) }
+            dot(local(0, -hh)) { d in resize(d, dx: 0, dy: -1) }
+            // Moving it over the picture.
+            dot(local(0, 0), ring: true) { d in
+                guard let s = start else { return }
+                let k = placed.scale
+                set { $0.x = s.x + Double(d.width / k / w); $0.y = s.y + Double(d.height / k / h) }
+            }
+        }
+        .frame(width: w, height: h, alignment: .topLeading)
+    }
+
+    /// An edge dragged: the mask grows or shrinks across that way (both edges, from its middle).
+    private func resize(_ d: CGSize, dx: CGFloat, dy: CGFloat) {
+        guard let s = start else { return }
+        let a = s.rotation * .pi / 180, k = placed.scale
+        // The drag in the mask's own (unturned) frame.
+        let lx = (d.width * cos(a) + d.height * sin(a)) / k
+        let ly = (-d.width * sin(a) + d.height * cos(a)) / k
+        // Within 6 points on screen of a square, it's a square (so 100% corners makes a circle).
+        set {
+            if dx != 0 {
+                var nw = min(2, max(0.02, s.width + Double(2 * lx * dx / w)))
+                let square = s.height * Double(h / w)
+                if abs(nw - square) * Double(w * k) < 6 { nw = square }
+                $0.width = nw
+            }
+            if dy != 0 {
+                var nh = min(2, max(0.02, s.height + Double(2 * ly * dy / h)))
+                let square = s.width * Double(w / h)
+                if abs(nh - square) * Double(h * k) < 6 { nh = square }
+                $0.height = nh
+            }
+        }
+    }
+
+    private func set(_ body: @escaping (inout ClipMask) -> Void) {
+        model.live(autoCommit: false) { p in
+            guard let i = p.index(of: clip.id), var m = p.clips[i].mask else { return }
+            body(&m)
+            p.clips[i].mask = m
+        }
+    }
+
+    private let snap = Color(nsColor: Theme.NS.snap)
+
+    private func dot(_ at: CGPoint, ring: Bool = false, drag: @escaping (CGSize) -> Void) -> some View {
+        let square = abs(CGFloat(mask.width) * w - CGFloat(mask.height) * h) < 0.5
+        return ZStack {
+            if ring {
+                Circle().stroke(Color.white, lineWidth: 2).frame(width: 11, height: 11)
+                    .shadow(color: .black.opacity(0.5), radius: 2)
+            } else {
+                RoundedRectangle(cornerRadius: 2).fill(square ? snap : Color.white).frame(width: 9, height: 9)
+                    .shadow(color: .black.opacity(0.5), radius: 2)
+            }
+        }
+        .frame(width: 22, height: 22)
+        .contentShape(Rectangle())
+        .position(at)
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .named("viewer"))
+                .onChanged { v in
+                    if start == nil { start = mask }
+                    drag(v.translation)
+                }
+                .onEnded { _ in
+                    start = nil
+                    model.commitLive()
+                })
     }
 }
 
