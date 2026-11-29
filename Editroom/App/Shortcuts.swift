@@ -230,8 +230,8 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
         // As in Final Cut (Paste Attributes); Copy and Paste Grade have no shortcut unless one's set.
         case .copyProperties: [.cmd("c", option: true)]
         case .pasteProperties: [.cmd("v", option: true)]
-        case .copyGrade: []
-        case .pasteGrade: []
+        case .copyGrade: [.cmd("c", shift: true)]
+        case .pasteGrade: [.cmd("v", shift: true)]
         case .delete: [KeyCombo("delete"), KeyCombo("forwardDelete")]
         case .rippleDelete: [KeyCombo("delete", shift: true), KeyCombo("forwardDelete", shift: true)]
         case .rippleTrimStart: [KeyCombo("q")]

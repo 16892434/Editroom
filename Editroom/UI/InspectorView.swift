@@ -477,7 +477,15 @@ struct InspectorView: View {
                                                           remove: { effect(ids) { $0.levels = nil } }),
                              accessory: AnyView(CaptionEye(on: lv.on) { effect(ids) { $0.levels?.on.toggle() } })) {
                 Group {
-                    LevelsHistogram(model: model, clip: c, black: lv.black, white: lv.white)
+                    LevelsHistogram(model: model, clip: c, black: lv.black, white: lv.white,
+                                    onChange: { black, white in
+                                        liveEffect(ids) { clip in
+                                            let top = clip.levels?.white ?? 255, bottom = clip.levels?.black ?? 0
+                                            if let black { clip.levels?.black = min(black, top - 1) }
+                                            if let white { clip.levels?.white = max(white, bottom + 1) }
+                                        }
+                                    },
+                                    onEnd: { done(false) })
                     ParamRow(icon: .symbol("circle.lefthalf.filled"), label: "Black", value: lv.black, range: 0...254,
                              format: { "\(Int($0.rounded()))" }, onEditing: done,
                              onChange: { v in liveEffect(ids) { clip in let top = clip.levels?.white ?? 255; clip.levels?.black = min(v.rounded(), top - 1) } })
@@ -1635,12 +1643,37 @@ final class Histograms: ObservableObject {
     }
 }
 
+/// A thin strip over one of Levels' lines that shows the resize cursor while the pointer is on it, as the panel
+/// dividers do. It has no gesture of its own, so a drag from it reaches the graph's.
+private struct LineHoverStrip: View {
+    @State private var hovering = false
+
+    var body: some View {
+        Color.clear
+            .frame(width: 12)
+            .contentShape(Rectangle())
+            .onHover { inside in
+                guard inside != hovering else { return }
+                hovering = inside
+                if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+            }
+            .onDisappear { if hovering { hovering = false; NSCursor.pop() } }
+    }
+}
+
 private struct LevelsHistogram: View {
     let model: EditorModel
     let clip: Clip
     let black: Double
     let white: Double
+    /// A line dragged: the new black point or white point (the other nil), 0...255.
+    var onChange: (Double?, Double?) -> Void = { _, _ in }
+    var onEnd: () -> Void = {}
     @ObservedObject private var store = Histograms.shared
+    /// The line being dragged: true for black, false for white.
+    @State private var grabbed: Bool?
+    /// A drag that started away from both lines: it moves neither.
+    @State private var missed = false
 
     /// The frame it's of: the clip's file at the playhead (or its middle, with the playhead elsewhere).
     private var frameKey: (key: String, time: Double) {
@@ -1674,8 +1707,47 @@ private struct LevelsHistogram: View {
         .frame(height: 64)
         .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.field))
         .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .overlay(GeometryReader { geo in
+            ZStack(alignment: .topLeading) {
+                Color.clear
+                    .contentShape(Rectangle())
+                // The resize cursor on each line.
+                ForEach([black, white].indices, id: \.self) { i in
+                    LineHoverStrip()
+                        .frame(height: geo.size.height)
+                        .position(x: geo.size.width * CGFloat([black, white][i] / 255), y: geo.size.height / 2)
+                }
+            }
+                .gesture(DragGesture(minimumDistance: 0)
+                    .onChanged { g in
+                        let w = max(1, geo.size.width)
+                        guard !missed else { return }
+                        if grabbed == nil {
+                            // Only from on a line, as its handle.
+                            guard let l = line(near: g.startLocation.x, width: w) else { missed = true; return }
+                            grabbed = l
+                        }
+                        // Held through the drag, even off the line.
+                        NSCursor.resizeLeftRight.set()
+                        let v = (min(max(g.location.x / w, 0), 1) * 255).rounded()
+                        if grabbed == true { onChange(min(v, 254), nil) } else { onChange(nil, max(v, 1)) }
+                    }
+                    .onEnded { _ in
+                        if grabbed != nil { onEnd() }
+                        grabbed = nil
+                        missed = false
+                    })
+        })
         .task(id: frameKey.key) { await load() }
     }
+
+    /// The line within a few points of `x`: true for black, false for white (the nearer when both are).
+    private func line(near x: CGFloat, width w: CGFloat) -> Bool? {
+        let db = abs(x - w * black / 255), dw = abs(x - w * white / 255)
+        guard min(db, dw) <= 6 else { return nil }
+        return db <= dw
+    }
+
 
     /// The frame asked for, and waited on (up to a few seconds) while it's made; ready, the histogram shows at once.
     private func load() async {
