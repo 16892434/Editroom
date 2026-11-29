@@ -61,6 +61,8 @@ final class MagicAgent: ObservableObject {
     private var draft: MCPDraft?
     private weak var model: EditorModel?
     private var started = Date()
+    /// The request being worked on, so it can be asked again after signing back in.
+    private var lastRun: (request: String, kind: Kind, pointers: MagicPointers)?
     /// From the AI's output: its last words, and whether it said it failed.
     private var lastMessage = ""
     private var failure: String?
@@ -388,6 +390,10 @@ final class MagicAgent: ObservableObject {
     // MARK: Running
 
     func start(request: String, with kind: Kind, model: EditorModel) {
+        start(request: request, with: kind, model: model, pointers: nil)
+    }
+
+    private func start(request: String, with kind: Kind, model: EditorModel, pointers given: MagicPointers?) {
         guard !running, !MagicShow.isRunning else { return }
         // Disconnected in AI Agents means Magic doesn't use it either.
         AgentConnect.shared.refresh()
@@ -399,7 +405,8 @@ final class MagicAgent: ObservableObject {
         guard let cli else { return }
         self.model = model
         // What they're pointing at, before Magic locks the window and clears the selection.
-        let pointers = MagicPointers.now(model)
+        let pointers = given ?? MagicPointers.now(model)
+        lastRun = (request, kind, pointers)
         // Nothing plays while the AI works out the edit.
         model.pause()
         stopped = false
@@ -681,6 +688,10 @@ final class MagicAgent: ObservableObject {
         log(String(format: "MAGIC AI finished code %d in %.0fs, %d tool calls, %d edits; said: %@", code, seconds,
                    draft?.calls ?? 0, edits.count, lastMessage))
         if edits.isEmpty { MagicThinking.current?.end() }
+        if edits.isEmpty, failure != nil || code != 0, Self.signInExpired(failure ?? "") || Self.signInExpired(stderr) {
+            log("MAGIC AI failure: signed out \(failure ?? "") \(stderr.suffix(400))")
+            return signInAgain(kind)
+        }
         if let failure, edits.isEmpty {
             log("MAGIC AI failure: \(failure) \(stderr.suffix(400))")
             return alert("\(kind.name) couldn't make the edit", String(failure.prefix(600)))
@@ -693,6 +704,44 @@ final class MagicAgent: ObservableObject {
         // Played now, even from another app: it doesn't wait to be watched (the Dock icon bounces to say so).
         if !NSApp.isActive { NSApp.requestUserAttention(.informationalRequest) }
         reveal(kind, edits, said)
+    }
+
+    /// The program's sign-in has run out or been turned down (issue #25): "401", "OAuth access token has expired",
+    /// "Please run /login", "Not logged in"…
+    static func signInExpired(_ text: String) -> Bool {
+        let t = text.lowercased()
+        return t.contains("401") || t.contains("oauth") || t.contains("authenticat") || t.contains("/login")
+            || t.contains("not logged in") || t.contains("unauthorized") || t.contains("token has expired") || t.contains("refresh token")
+    }
+
+    /// Signs in again, in the browser, with the same program Magic runs, and asks again.
+    private func signInAgain(_ kind: Kind) {
+        let ask = EditroomAlert()
+        ask.messageText = "Sign in to \(kind.name) again"
+        ask.informativeText = kind == .claude
+            ? "Claude Code's sign-in on this Mac has expired. Sign in again in your browser, and Magic will try your request again."
+            : "Codex's sign-in on this Mac has expired. Sign in again in your browser, and Magic will try your request again."
+        ask.addButton(withTitle: "Sign In")
+        ask.addButton(withTitle: "Cancel")
+        guard ask.runModal() == .alertFirstButtonReturn,
+              let cli = kind == .claude ? AgentConnect.shared.claudeCLI : AgentConnect.shared.codexCLI else { return }
+        let retry = lastRun
+        running = true
+        stopped = false
+        status = "Signing in to \(kind.name)"
+        Task {
+            let out = await run(cli, kind == .claude ? ["auth", "login", "--claudeai"] : ["login"])
+            running = false
+            status = nil
+            guard !stopped else { return }
+            guard await signedIn(kind, cli) else {
+                return alert("\(kind.name) isn't signed in", out.isEmpty ? "Signing in didn't finish." : String(out.prefix(600)))
+            }
+            log("MAGIC AI signed in again; asking again")
+            if let retry, retry.kind == kind, let model {
+                start(request: retry.request, with: kind, model: model, pointers: retry.pointers)
+            }
+        }
     }
 
     /// Plays the AI's edits onto the timeline with the swarm, then shows what it said.
