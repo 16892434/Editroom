@@ -2044,7 +2044,7 @@ final class EditorModel: ObservableObject {
             guard let i = p.index(of: id) else { return }
             var t = p.clips[i].transform ?? ClipTransform()
             if t.scale <= 1.01 { t.scale = 2 }
-            t.zoom = .starter(ZoomMove.lastMode, length: p.clips[i].duration)
+            t.zoom = .starter(ZoomMove.newMode, length: p.clips[i].duration)
             p.clips[i].transform = t
         }
         showZoomed(id)
@@ -2052,6 +2052,28 @@ final class EditorModel: ObservableObject {
 
     /// Moves the playhead to where a zooming clip is all the way in, so its framing can be set on the
     /// picture it zooms into. Leaves it if it's there already, and never while playing.
+    /// Scale's diamond with several clips picked: a zoom on for all of them (each fitted to its own length), or off
+    /// for all when they all have one, as one step.
+    func toggleZoom(_ ids: [UUID]) {
+        guard ids.count > 1 else { if let id = ids.first { toggleZoom(id) }; return }
+        let clips = ids.compactMap { project.clip($0) }.filter(\.isTransformable)
+        let allOn = clips.allSatisfy { $0.transform?.zoom != nil }
+        let set = Set(clips.map(\.id))
+        mutate { p in
+            for i in p.clips.indices where set.contains(p.clips[i].id) {
+                if allOn {
+                    p.clips[i].transform?.zoom = nil
+                    if p.clips[i].transform?.isIdentity == true { p.clips[i].transform = nil }
+                } else if p.clips[i].transform?.zoom == nil {
+                    var t = p.clips[i].transform ?? ClipTransform()
+                    if t.scale <= 1.01 { t.scale = 2 }
+                    t.zoom = .starter(ZoomMove.newMode, length: p.clips[i].duration)
+                    p.clips[i].transform = t
+                }
+            }
+        }
+    }
+
     func showZoomed(_ id: UUID) {
         guard !isPlaying, let c = project.clip(id), let z = c.transform?.zoom else { return }
         let u = playhead - c.start

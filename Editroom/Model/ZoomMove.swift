@@ -21,9 +21,8 @@ struct ZoomMove: Codable, Hashable {
     /// Eased at both ends of each move; otherwise at an even pace.
     var smooth = true
 
-    /// Mode last picked, which new zooms start in.
-    static let modeKey = "zoomMoveMode"
-    static var lastMode: Mode { UserDefaults.standard.string(forKey: modeKey).flatMap(Mode.init(rawValue:)) ?? .zoomIn }
+    /// New zooms always start as In; the graph switches them to In/Out or Out.
+    static let newMode: Mode = .zoomIn
 
     /// A starting zoom for a clip `length` seconds long: each move a quarter of the clip, between half a
     /// second and two (and never more than half a short clip).
@@ -71,6 +70,18 @@ struct ZoomMove: Codable, Hashable {
     mutating func shift(by d: Double, length: Double) {
         p1 -= d; p2 -= d; p3 -= d; p4 -= d
         fit(length: length)
+    }
+}
+
+extension ZoomMove {
+    /// The same move on a clip of another length: its points at the same fractions of the clip.
+    func scaled(from length: Double, to other: Double) -> ZoomMove {
+        guard length > 0, abs(length - other) > 1e-9 else { return self }
+        let k = other / length
+        var m = self
+        m.p1 *= k; m.p2 *= k; m.p3 *= k; m.p4 *= k
+        m.fit(length: other)
+        return m
     }
 }
 

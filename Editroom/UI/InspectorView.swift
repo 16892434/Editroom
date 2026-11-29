@@ -40,12 +40,17 @@ struct InspectorView: View {
                     .lineLimit(1)
                 Spacer()
                 // Add effect: one video, photo or solid picked.
-                let visual = clips.filter { $0.kind != .audio }
-                if !visual.isEmpty, visual.allSatisfy(\.isTransformable) { addEffectButton(visual) }
-                // The whole clip: copy and paste all its properties, reset them, take its effects off.
-                if !clips.isEmpty { ClipPropertiesMenu(model: model) }
+                // + and ⋯ together, close like a small toolbar.
+                HStack(spacing: 2) {
+                    let visual = clips.filter { $0.kind != .audio }
+                    if !visual.isEmpty, visual.allSatisfy(\.isTransformable) { addEffectButton(visual) }
+                    // The whole clip: copy and paste all its properties, reset them, take its effects off.
+                    if !clips.isEmpty { ClipPropertiesMenu(model: model) }
+                }
             }
-            .padding(.horizontal, 16)
+            // 3 points less on the right: the header's ⋯ (in a 24-point button) lines up with the sections' (in 18).
+            .padding(.leading, 16)
+            .padding(.trailing, 13)
             .frame(height: 44)
 
             ScrollView {
@@ -575,12 +580,8 @@ struct InspectorView: View {
             model.mutate { p in p.retime(ids: group, sticky: sticky) { $0.ramp = nil } }
         } else {
             let mid = abs(clip.speed - 1) < 0.001 ? 0.5 : clip.speed
-            // In the shape last picked on the graph: easing in and back out, or just in (2-point).
-            let points: (Double, Double, Double, Double)
-            switch SpeedRampGraph.lastMode {
-            case .rampIn: points = (0.3, 0.6, 1.0, 1.0)
-            case .inOut: points = (0.3, 0.4, 0.6, 0.7)
-            }
+            // A new ramp always starts as In (easing into the speed); the graph switches it to In/Out.
+            let points = (0.3, 0.6, 1.0, 1.0)
             model.mutate { p in p.setRamp(ids: group, speed: mid, points: points, start: 1, end: 1, sticky: sticky) }
         }
     }
@@ -619,7 +620,8 @@ struct InspectorView: View {
             }
         }), collapsedByDefault: true, marked: !tf.isIdentity) {
             ParamRow(icon: .symbol("arrow.up.left.and.arrow.down.right"), label: "Scale", value: tf.scale * 100,
-                     range: 5...1000, logarithmic: true, step: 1, format: Self.percentTenths,
+                     // Whole numbers, so it fits beside the zoom button (a typed 128.4 is kept, shown as 128%).
+                     range: 5...1000, logarithmic: true, step: 1, format: { "\(Int($0.rounded()))%" },
                      onEditing: { began in
                          // Zooming: show the zoomed-in framing while its scale is set.
                          if began, clips.count == 1 { model.showZoomed(clips[0].id) }
@@ -629,20 +631,31 @@ struct InspectorView: View {
                          t.scale = ((v * 10).rounded() / 1000).clamped(to: ClipTransform.scaleRange)
                          if t.fills { (t.x, t.y) = t.zoomedOffset }
                      } },
-                     inside: clips.count == 1 ? AnyView(RampButton(on: tf.zoom != nil,
-                                                                    help: tf.zoom != nil ? "Remove the zoom" : "Zoom: move between the full frame and this scale over the clip") {
-                         model.toggleZoom(clips[0].id)
-                     }) : nil)
-            if clips.count == 1, let zoom = tf.zoom {
-                let c = clips[0]
-                ZoomGraph(clip: c, zoom: zoom, scale: tf.scale, fps: model.project.fps, onEditing: { began in
+                     inside: AnyView(RampButton(on: clips.allSatisfy { $0.transform?.zoom != nil },
+                                                help: clips.allSatisfy({ $0.transform?.zoom != nil }) ? "Remove the zoom"
+                                                    : "Zoom: move between the full frame and this scale over the clip") {
+                         model.toggleZoom(clips.map(\.id))
+                     }))
+            // The first zooming clip's graph; with several picked, a change goes to each of them at the same points in
+            // its own length.
+            if let c = clips.first(where: { $0.transform?.zoom != nil }), let zoom = c.transform?.zoom {
+                let zoomIDs = Set(clips.filter { $0.transform?.zoom != nil }.map(\.id))
+                let apply: (ZoomMove, Double?, inout Project) -> Void = { z, scale, p in
+                    for i in p.clips.indices where zoomIDs.contains(p.clips[i].id) {
+                        var t = p.clips[i].transform ?? ClipTransform()
+                        t.zoom = z.scaled(from: c.duration, to: p.clips[i].duration)
+                        if let scale { t.scale = scale; (t.x, t.y) = t.zoomedOffset }
+                        p.clips[i].transform = t
+                    }
+                }
+                ZoomGraph(clip: c, zoom: zoom, scale: c.transform?.scale ?? tf.scale, fps: model.project.fps, onEditing: { began in
                     model.showPlayheadTime = began
                     if !began {
                         model.commitLive()
                         if let back = zoomPlayhead { zoomPlayhead = nil; model.seek(to: back) }
                     }
                 }, onChange: { z, scale, focus in
-                    live { t in t.zoom = z; t.scale = scale; (t.x, t.y) = t.zoomedOffset }
+                    model.live(autoCommit: false) { p in apply(z, scale, &p) }
                     // The playhead and viewer follow the dot being dragged (never while playing), showing the
                     // new curve there, not the one from before the drag moved.
                     if let focus, !model.isPlaying {
@@ -651,8 +664,7 @@ struct InspectorView: View {
                         model.scrub(to: c.start + focus)
                     }
                 }, onSet: { z in
-                    UserDefaults.standard.set(z.mode.rawValue, forKey: ZoomMove.modeKey)
-                    model.mutate { p in if let i = p.index(of: c.id) { p.clips[i].transform?.zoom = z } }
+                    model.mutate { p in apply(z, nil, &p) }
                 })
                 // Each clip starts its graph at its own height.
                 .id(c.id)
@@ -696,8 +708,6 @@ struct InspectorView: View {
         return t == t.rounded() ? "\(Int(t))" : String(format: "%.1f", t)
     }
 
-    /// A percentage to a tenth ("95.3%"), whole numbers without the ".0" ("100%").
-    static func percentTenths(_ v: Double) -> String { tenths(v) + "%" }
 
     /// Transitions on the cuts either side of a clip: In blends from the clip before, Out into the clip after.
     @ViewBuilder private func transitionSection(_ c: Clip) -> some View {
@@ -1325,6 +1335,8 @@ private struct ParamRow: View {
     var inside: AnyView?
     /// Wider for a section whose names are longer (Saturation, Lightness), so they don't wrap.
     var labelWidth: CGFloat = 52
+    /// The value's type size.
+    var valueSize: CGFloat = 11.5
 
     @State private var text = ""
     @State private var cancelled = false
@@ -1376,7 +1388,7 @@ private struct ParamRow: View {
                     }
                     .onAppear { text = format(value) }
                     .arrowSteps(focused) { up, big in nudge(up: up, big: big) }
-                    .font(Theme.mono(11.5))
+                    .font(Theme.mono(valueSize))
                     .foregroundStyle(Theme.text)
                     .padding(.leading, 6)
                     .padding(.trailing, inside == nil ? 6 : 0)
@@ -2124,9 +2136,10 @@ private struct RampButton: View {
 
     var body: some View {
         Button(action: action) {
-            RampGlyph()
-                .stroke(on ? Theme.accent : Theme.textDim, style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
-                .frame(width: 11, height: 8)
+            // A keyframe: what changes over the clip (a speed ramp, a zoom). Filled while on.
+            Image(systemName: on ? "diamond.fill" : "diamond")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(on ? Theme.accent : Theme.textDim)
                 .frame(width: 18, height: 18)
                 .background(RoundedRectangle(cornerRadius: 4, style: .continuous)
                     .fill(on ? Theme.accent.opacity(0.16) : Theme.ink.opacity(hovering ? 0.12 : 0.06)))
@@ -2136,19 +2149,6 @@ private struct RampButton: View {
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.12), value: hovering)
         .help(help ?? (on ? "Remove the speed ramp" : "Speed ramp: ease into and out of the speed"))
-    }
-}
-
-private struct RampGlyph: SwiftUI.Shape {
-    func path(in r: CGRect) -> Path {
-        var p = Path()
-        p.move(to: CGPoint(x: r.minX, y: r.maxY))
-        p.addLine(to: CGPoint(x: r.minX + r.width * 0.22, y: r.maxY))
-        p.addCurve(to: CGPoint(x: r.minX + r.width * 0.6, y: r.minY),
-                   control1: CGPoint(x: r.minX + r.width * 0.42, y: r.maxY),
-                   control2: CGPoint(x: r.minX + r.width * 0.4, y: r.minY))
-        p.addLine(to: CGPoint(x: r.maxX, y: r.minY))
-        return p
     }
 }
 
@@ -2196,14 +2196,6 @@ private struct SpeedRampGraph: View {
 
     private static let lo = 0.1, hi = 10.0
     private static let height: CGFloat = 76
-
-    /// The shape last picked, which new ramps start in (In until another is picked).
-    private static let modeKey = "speedRampMode"
-    static var lastMode: Mode {
-        if let m = UserDefaults.standard.string(forKey: modeKey).flatMap(Mode.init(rawValue:)) { return m }
-        // Picked before there were three: 2-point is In, 4-point In/Out.
-        return UserDefaults.standard.object(forKey: "speedRampTwoPoint") as? Bool ?? true ? .rampIn : .inOut
-    }
 
     /// Timeline time of a point `f` of the way across a clip's footage.
     static func time(of f: Double, in clip: Clip) -> Double {
@@ -2379,9 +2371,8 @@ private struct SpeedRampGraph: View {
                     picked: mode(s)) { pick($0, from: s) }
     }
 
-    /// Switches shape, keeping as much of the ramp as fits the other one. Remembered for new ramps.
+    /// Switches shape, keeping as much of the ramp as fits the other one.
     private func pick(_ m: Mode, from s: Shape) {
-        UserDefaults.standard.set(m.rawValue, forKey: Self.modeKey)
         guard m != s.mode else { return }
         // Just the ease in: the one ease there is, or the way out turned round to come in.
         let asIn = { (s: Shape) -> Shape in
