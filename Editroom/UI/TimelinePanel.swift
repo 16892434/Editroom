@@ -697,23 +697,25 @@ struct LevelMeter: View {
     var body: some View {
         let r = track.map { meters.tracks[$0] ?? MeterReading() }
             ?? (side == .left ? meters.masterLeft : side == .right ? meters.masterRight : meters.master)
-        GeometryReader { g in
-            let count = max(4, Int((g.size.height + Self.gap) / (Self.segment + Self.gap)))
-            // The top segment is the clip light; the rest span the floor to 0 dB.
+        Canvas { ctx, size in
+            let seg = Self.segment, gap = Self.gap
+            let count = max(4, Int((size.height + gap) / (seg + gap)))
             let span = count - 1
             let lit = Int((Double(span) * ((r.level - MeterState.floor) / -MeterState.floor)).clamped(to: 0...Double(span)))
             let peak = Int((Double(span) * ((r.peak - MeterState.floor) / -MeterState.floor)).clamped(to: 0...Double(span))) - 1
-            VStack(spacing: Self.gap) {
-                Rectangle()
-                    .fill(r.clipped ? Theme.alert : Theme.well)
-                    .frame(height: Self.segment)
-                ForEach((0..<span).reversed(), id: \.self) { i in
-                    Rectangle()
-                        .fill(i < lit || (i == peak && r.peak > MeterState.floor + 0.5) ? Self.color(MeterState.floor * (1 - Double(i + 1) / Double(span))) : Theme.well)
-                        .frame(height: Self.segment)
-                }
+            let totalH = CGFloat(count) * seg + CGFloat(count - 1) * gap
+            let topY = size.height - totalH
+            // Top segment: clip light.
+            ctx.fill(Path(CGRect(x: 0, y: topY, width: size.width, height: seg)),
+                     with: .color(r.clipped ? Theme.alert : Theme.well))
+            // Remaining segments from top (span - 1) down to bottom (0).
+            for step in 0..<span {
+                let i = span - 1 - step
+                let y = topY + CGFloat(step + 1) * (seg + gap)
+                let on = i < lit || (i == peak && r.peak > MeterState.floor + 0.5)
+                let col = on ? Self.color(MeterState.floor * (1 - Double(i + 1) / Double(span))) : Theme.well
+                ctx.fill(Path(CGRect(x: 0, y: y, width: size.width, height: seg)), with: .color(col))
             }
-            .frame(maxHeight: .infinity, alignment: .bottom)
         }
         .help(r.clipped ? "Clipping" : "Level")
     }

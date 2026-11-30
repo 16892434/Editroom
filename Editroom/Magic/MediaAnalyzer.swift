@@ -453,7 +453,8 @@ final class AnalysisWarmer {
         guard !working, !queue.isEmpty else { return }
         let (url, kind, song) = queue.removeFirst()
         working = true
-        Task.detached(priority: .utility) {
+        Task.detached(priority: .background) {
+            await PlaybackGate.waitUntilIdle()
             if song { _ = await MediaAnalyzer.music(url) } else { _ = await MediaAnalyzer.clip(url, kind: kind) }
             await MainActor.run {
                 AnalysisWarmer.shared.working = false

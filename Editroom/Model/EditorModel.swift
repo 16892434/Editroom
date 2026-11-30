@@ -143,7 +143,14 @@ final class EditorModel: ObservableObject {
     @Published var sticky = UserDefaults.standard.bool(forKey: "stickyEdges") {
         didSet { UserDefaults.standard.set(sticky, forKey: "stickyEdges") }
     }
-    @Published private(set) var isPlaying = false
+    nonisolated(unsafe) private var gateActive = false
+    @Published private(set) var isPlaying = false {
+        didSet {
+            guard isPlaying != oldValue else { return }
+            gateActive = isPlaying
+            if isPlaying { PlaybackGate.beginPlayback() } else { PlaybackGate.endPlayback() }
+        }
+    }
     @Published private(set) var fileURL: URL?
     @Published private(set) var isDirty = false
     @Published var showExport = false
@@ -654,6 +661,12 @@ final class EditorModel: ObservableObject {
     private var autosaveTimer: Timer?
     private var lastEdit = Date.distantPast
     private var lastRecovered: Project?
+    private let autosaveQueue = DispatchQueue(label: "editroom.autosave", qos: .utility)
+    private var autosaveInFlight = false
+
+    deinit {
+        if gateActive { PlaybackGate.endPlayback() }
+    }
 
     /// Unsaved work on an untitled project is kept here, and reopened on the next launch (one for each tab).
     var recoveryURL: URL {
@@ -702,9 +715,90 @@ final class EditorModel: ObservableObject {
 
     /// Two seconds after the last change, and never in the middle of a drag: a saved project is
     /// saved in place (or, with Auto-save off, kept in the recovery copy), and untitled work goes to the recovery copy.
+    /// Encodes and writes atomically on a background queue so Dropbox/iCloud/disk fsync never stalls playback.
     private func autosaveIfIdle() {
-        guard isDirty, liveSnapshot == nil, Date().timeIntervalSince(lastEdit) > 2 else { return }
-        autosaveNow()
+        guard isDirty, liveSnapshot == nil, !needsRestore, !autosaveInFlight, Date().timeIntervalSince(lastEdit) > 2 else { return }
+        if let url = fileURL, Self.autosaves {
+            // Copies dropped from Photos while it was unsaved go beside the project first.
+            adoptHeldMedia(projectDir: url.deletingLastPathComponent())
+            var saved = project
+            let snapshot = project
+            saved.stampRelativePaths(projectDir: url.deletingLastPathComponent())
+            let removeRecovery = recoveryFor != nil
+            let recURL = recoveryURL
+            autosaveInFlight = true
+            autosaveQueue.async { [weak self] in
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+                let ok: Bool
+                if let data = try? encoder.encode(SavedDocument(project: saved)) {
+                    ok = (try? data.write(to: url, options: .atomic)) != nil
+                    if ok && removeRecovery { try? FileManager.default.removeItem(at: recURL) }
+                } else {
+                    ok = false
+                }
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        self.autosaveInFlight = false
+                        guard ok else { return }
+                        self.recoveryFor = nil
+                        self.lastRecovered = nil
+                        self.lastSession = url.path
+                        if self.project == snapshot { self.isDirty = false }
+                    }
+                }
+            }
+        } else if let url = fileURL {
+            guard lastRecovered != project else { return }
+            let snapshot = project
+            let recURL = recoveryURL
+            autosaveInFlight = true
+            autosaveQueue.async { [weak self] in
+                let ok: Bool
+                if let data = try? JSONEncoder().encode(SavedDocument(project: snapshot)) {
+                    ok = (try? data.write(to: recURL, options: .atomic)) != nil
+                } else {
+                    ok = false
+                }
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        self.autosaveInFlight = false
+                        guard ok else { return }
+                        self.lastRecovered = snapshot
+                        self.recoveryFor = url.path
+                        self.lastSession = url.path
+                    }
+                }
+            }
+        } else if project.clips.isEmpty && project.assets.isEmpty {
+            let recURL = recoveryURL
+            autosaveQueue.async { try? FileManager.default.removeItem(at: recURL) }
+            if lastSession == "untitled" { lastSession = nil }
+        } else if lastRecovered != project {
+            let snapshot = project
+            let recURL = recoveryURL
+            autosaveInFlight = true
+            autosaveQueue.async { [weak self] in
+                let ok: Bool
+                if let data = try? JSONEncoder().encode(SavedDocument(project: snapshot)) {
+                    ok = (try? data.write(to: recURL, options: .atomic)) != nil
+                } else {
+                    ok = false
+                }
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        self.autosaveInFlight = false
+                        guard ok else { return }
+                        self.lastRecovered = snapshot
+                        self.recoveryFor = nil
+                        self.lastSession = "untitled"
+                    }
+                }
+            }
+        }
     }
 
     func autosaveNow() {
@@ -881,7 +975,13 @@ final class EditorModel: ObservableObject {
         body(&p)
         guard p != project else { return }
         if liveSnapshot == nil { liveSnapshot = project }
+        let gainsChanged = p.audioTracks.count == project.audioTracks.count
+            && zip(p.audioTracks, project.audioTracks).contains { $0.gainDB != $1.gainDB }
         project = p
+        // Track gain drags take effect immediately on `AudioStream` without waiting for the 30ms rebuild timer.
+        if gainsChanged {
+            engine.audio.setTrackGains(Dictionary(uniqueKeysWithValues: project.audioTracks.map { ($0.id, Float(dbToLinear($0.gainDB))) }))
+        }
         isDirty = true
         setNeedsRebuild()
         liveTimer?.invalidate()
@@ -970,8 +1070,9 @@ final class EditorModel: ObservableObject {
             if valid != captionSelection { captionSelection = valid }
         }
         if project.captions == nil { captionsFocused = false }
-        // Muting and soloing are heard at once, not after the rebuild.
+        // Muting, soloing and track gain are heard at once, not after the rebuild.
         engine.audio.setAudible(Dictionary(uniqueKeysWithValues: project.audioTracks.map { ($0.id, project.isAudible($0)) }))
+        engine.audio.setTrackGains(Dictionary(uniqueKeysWithValues: project.audioTracks.map { ($0.id, Float(dbToLinear($0.gainDB))) }))
         let valid = selection.intersection(Set(project.clips.map(\.id)))
         if valid != selection { selection = valid }
         isDirty = true
@@ -1012,7 +1113,9 @@ final class EditorModel: ObservableObject {
         if isBackground { rebuildOnWake = true; return }
         lastRebuild = CACurrentMediaTime()
         engine.rebuild(project: project, media: media, at: playhead)
-        if audioScrub { scrubber.prepare(project: project, media: media) }
+        // Defer full-timeline AudioScrubber re-rendering while actively playing so mute/solo/live edits
+        // don't spin up a background full-length audio decode competing with playback.
+        if audioScrub, !isPlaying { scrubber.prepare(project: project, media: media) }
         if isPlaying && engine.isEmpty { isPlaying = false }
     }
 
@@ -1031,13 +1134,14 @@ final class EditorModel: ObservableObject {
             if isPlaying { engine.play() }
         }
         if isPlaying {
+            let dur = project.duration
+            let span = project.playRange ?? (0, dur)
             // Looping: the engine starts over on its own, with no pause, once it's ready to.
-            engine.loopSpan = loop && project.duration > 0 ? loopSpan : nil
+            engine.loopSpan = loop && dur > 0 ? span : nil
             engine.serviceLoop()
-            playhead = engine.takeWrap() && loop ? loopSpan.start : min(engine.currentTime, max(engine.duration, 0))
+            playhead = engine.takeWrap() && loop ? span.start : min(engine.currentTime, max(engine.duration, 0))
             // Within a frame of the end, or stopped by the player: start over when looping (with a
             // seek, when the engine isn't ready to loop by itself yet).
-            let span = loopSpan
             if loop, !engine.loopsItself, span.end > 0, playhead >= span.end - 1 / project.fps || !engine.isPlaying {
                 playhead = span.start
                 engine.seek(to: span.start)
@@ -1223,8 +1327,16 @@ final class EditorModel: ObservableObject {
         engine.pause()
         engine.loopSpan = nil
         isPlaying = false
-        playhead = project.snapFrame(engine.currentTime)
-        engine.seek(to: playhead)
+        let raw = engine.currentTime
+        playhead = project.snapFrame(raw)
+        // Skip a redundant exact seek when the viewer is already showing the paused frame — avoids flushing
+        // the hardware decoder and re-decoding from the previous keyframe on large 4K long-GOP files.
+        if abs(engine.shownTime - playhead) > 1.5 / max(project.fps, 1) || engine.seekInFlight {
+            engine.seek(to: playhead)
+        } else {
+            engine.setPausedTime(playhead)
+        }
+        if audioScrub { scrubber.prepare(project: project, media: media) }
     }
 
     func seek(to time: Double) {

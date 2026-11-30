@@ -232,7 +232,9 @@ final class Transcripts: ObservableObject {
         let url = queue.removeFirst()
         working = url
         states[url.path] = .working
-        Task.detached(priority: .utility) {
+        let urgent = !(waiters[url.path]?.isEmpty ?? true)
+        Task.detached(priority: urgent ? .utility : .background) {
+            if !urgent { await PlaybackGate.waitUntilIdle() }
             let heard = await Self.transcribe(url)
             await MainActor.run {
                 let t = Transcripts.shared

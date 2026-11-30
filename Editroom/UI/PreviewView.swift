@@ -91,7 +91,6 @@ struct PreviewSurfaceView: NSViewRepresentable {
 
 struct PreviewView: View {
     @ObservedObject var model: EditorModel
-    @ObservedObject var clock: Clock
     @ObservedObject var source: SourcePreviewState
     @State private var moveStart: (x: Double, y: Double)?
     /// Viewer magnification; nil fits the frame to the space available.
@@ -99,7 +98,6 @@ struct PreviewView: View {
 
     init(model: EditorModel) {
         self.model = model
-        self.clock = model.clock
         self.source = model.sourcePreview
     }
 
@@ -335,7 +333,7 @@ private struct MaskHandles: View {
 
 struct TransportBar: View {
     @ObservedObject var model: EditorModel
-    @ObservedObject var clock: Clock
+    let clock: Clock
     /// Redraws the times when Show time as changes.
     @ObservedObject private var themes = ThemeStore.shared
     let meters: MeterState
@@ -348,7 +346,7 @@ struct TransportBar: View {
         ZStack {
             HStack(alignment: .center, spacing: 10) {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    TimecodeField(time: Double(clock.frame) / fps, fps: fps) { model.seek(to: $0) }
+                    LiveTimecodeField(clock: clock, fps: fps) { model.seek(to: $0) }
                     Text("/ " + Timecode.string(model.project.duration, fps: fps))
                         .font(Theme.mono(11.5, .regular))
                         .foregroundStyle(Theme.textFaint)
@@ -498,6 +496,17 @@ private struct EmptyViewerPrompt: View {
             .onTapGesture { if !hasMedia { onImport() } }
             .frame(width: g.size.width, height: g.size.height)
         }
+    }
+}
+
+/// Isolates per-frame `Clock` observation so playback only re-evaluates the timecode text, not `PreviewView` or `TransportBar`.
+private struct LiveTimecodeField: View {
+    @ObservedObject var clock: Clock
+    let fps: Double
+    let onJump: (Double) -> Void
+
+    var body: some View {
+        TimecodeField(time: Double(clock.frame) / fps, fps: fps, onJump: onJump)
     }
 }
 

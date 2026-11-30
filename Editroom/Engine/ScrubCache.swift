@@ -23,6 +23,7 @@ final class ScrubCache {
         let ranges: [Range<Int>]
     }
     private var frames: [UUID: Store] = [:]
+    private var lastImage: (id: UUID, index: Int, image: CIImage)?
     private var queue: [(UUID, URL, Double)] = []
     private var working: UUID?
     /// Being made from a file that has since changed: thrown away when done, and made again from the
@@ -32,13 +33,22 @@ final class ScrubCache {
 
     func has(_ id: UUID) -> Bool { frames[id] != nil }
 
+    /// The frame index nearest a time in the file (for deduplicating mouse drag events).
+    func frameIndex(_ id: UUID, at time: Double) -> Int? {
+        guard let f = frames[id], !f.ranges.isEmpty else { return nil }
+        return min(f.ranges.count - 1, max(0, Int((time * Self.rate).rounded())))
+    }
+
     /// The frame nearest a time in the file, if its frames are made. Decoded when it's drawn (on the
     /// scrub queue, by the GPU's image decoder), not here.
     func image(_ id: UUID, at time: Double) -> CIImage? {
         guard let f = frames[id], !f.ranges.isEmpty else { return nil }
         let i = min(f.ranges.count - 1, max(0, Int((time * Self.rate).rounded())))
+        if let last = lastImage, last.id == id, last.index == i { return last.image }
         // Its values as they are (Rec.709, like the player's frames), not colour-matched on the way in.
-        return CIImage(data: f.data.subdata(in: f.ranges[i]), options: [.colorSpace: NSNull()])
+        guard let img = CIImage(data: f.data.subdata(in: f.ranges[i]), options: [.colorSpace: NSNull()]) else { return nil }
+        lastImage = (id, i, img)
+        return img
     }
 
     /// Queues a video's frames (once).
@@ -51,6 +61,7 @@ final class ScrubCache {
 
     func forget(_ id: UUID) {
         frames[id] = nil
+        if lastImage?.id == id { lastImage = nil }
         queue.removeAll { $0.0 == id }
         if working == id { stale.insert(id) }
     }
@@ -59,7 +70,8 @@ final class ScrubCache {
         guard working == nil, !queue.isEmpty else { return }
         let (id, url, duration) = queue.removeFirst()
         working = id
-        Task.detached(priority: .utility) { [weak self] in
+        Task.detached(priority: .background) { [weak self] in
+            await PlaybackGate.waitUntilIdle()
             let made = await Self.build(url, duration: duration)
             await MainActor.run {
                 guard let self else { return }
@@ -81,11 +93,8 @@ final class ScrubCache {
         return dir
     }
 
-    /// Unmanaged, like the compositor's: the file's Rec.709 values go in and come out untouched (a
-    /// managed context turned them into sRGB, which looked brighter and more saturated than playback).
-    nonisolated private static let context = CIContext(options: [
-        .workingColorSpace: NSNull(), .outputColorSpace: NSNull(), .cacheIntermediates: false,
-    ])
+    /// Shares the unmanaged Metal-backed CIContext from `TimelineCompositor` to avoid duplicate GPU caches.
+    nonisolated private static var context: CIContext { TimelineCompositor.context }
     /// What the frames are tagged as, so shown on their own (trimming) they look as playback does.
     nonisolated private static let rec709 = CGColorSpace(name: CGColorSpace.itur_709) ?? CGColorSpaceCreateDeviceRGB()
 
@@ -123,15 +132,21 @@ final class ScrubCache {
             last = frame
         }
         while ends.count < count, let sample = output.copyNextSampleBuffer() {
+            // Yield hardware decoder + HEIC encoder immediately when playback starts.
+            if PlaybackGate.isPlaying { await PlaybackGate.waitUntilIdle() }
             guard let buffer = CMSampleBufferGetImageBuffer(sample) else { continue }
             let t = CMSampleBufferGetPresentationTimeStamp(sample).seconds
-            // This frame stands for every twelfth of a second it's the latest one for.
+            // Encode this frame at most ONCE even when VFR / low-fps footage spans multiple 1/12s slots.
+            var encoded: Data?
             while ends.count < count, Double(ends.count) / rate <= t + 0.5 / rate {
-                guard let frame = autoreleasepool(invoking: { encode(buffer) }) else {
-                    try? FileManager.default.removeItem(at: partial)
-                    return nil
+                if encoded == nil {
+                    guard let frame = autoreleasepool(invoking: { encode(buffer) }) else {
+                        try? FileManager.default.removeItem(at: partial)
+                        return nil
+                    }
+                    encoded = frame
                 }
-                put(frame)
+                put(encoded!)
             }
         }
         reader.cancelReading()

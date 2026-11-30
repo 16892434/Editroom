@@ -538,7 +538,7 @@ struct Marker: Codable, Hashable, Identifiable {
 extension Project {
     static let minClip = 1.0 / 60.0
 
-    var duration: Double { clips.map(\.end).max() ?? 0 }
+    var duration: Double { clips.reduce(0) { max($0, $1.end) } }
     var size: CGSize { CGSize(width: width, height: height) }
     var aspect: CGFloat { CGFloat(width) / CGFloat(max(1, height)) }
 
@@ -551,7 +551,9 @@ extension Project {
 
     func clip(_ id: UUID) -> Clip? { clips.first { $0.id == id } }
 
-    func track(_ id: UUID) -> Track? { (videoTracks + audioTracks).first { $0.id == id } }
+    func track(_ id: UUID) -> Track? {
+        videoTracks.first { $0.id == id } ?? audioTracks.first { $0.id == id }
+    }
     func isLocked(_ trackID: UUID) -> Bool { track(trackID)?.locked ?? false }
 
     /// Drops clips on locked tracks.
@@ -1058,9 +1060,15 @@ extension Project {
 
     /// How transitions on either side of a clip change the way it's drawn.
     func transitionPlan(_ c: Clip) -> TransitionPlan {
+        guard c.kind != .audio else { return TransitionPlan() }
+        return transitionPlan(c, previous: previous(touching: c), next: next(touching: c))
+    }
+
+    /// O(1) variant when the caller already has clips sorted per track.
+    func transitionPlan(_ c: Clip, previous prev: Clip?, next nxt: Clip?) -> TransitionPlan {
         var plan = TransitionPlan()
         guard c.kind != .audio else { return plan }
-        if let a = previous(touching: c), let span = transitionSpan(from: a, into: c), let kind = c.transitionIn?.kind {
+        if let a = prev, let span = transitionSpan(from: a, into: c), let kind = c.transitionIn?.kind {
             if kind == .dipToBlack {
                 plan.reveal = TransitionEdge(start: c.start, end: span.end, kind: kind)
             } else {
@@ -1068,7 +1076,7 @@ extension Project {
                 if span.fromHead { plan.leadIn = c.start - span.start }
             }
         }
-        if let b = next(touching: c), let span = transitionSpan(from: c, into: b), let kind = b.transitionIn?.kind {
+        if let b = nxt, let span = transitionSpan(from: c, into: b), let kind = b.transitionIn?.kind {
             if kind == .dipToBlack {
                 plan.conceal = TransitionEdge(start: span.start, end: c.end, kind: kind)
             } else if !span.fromHead {

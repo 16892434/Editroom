@@ -55,10 +55,13 @@ struct RenderLayer {
     let adjust: Data?
     /// A video layer's place in its file, for scrubbing from made-ahead frames (nil: not from them).
     let scrub: ScrubSource?
+    /// True when the fitted source fills the entire canvas with no transparent edges (enables opaque occlusion culling).
+    let fillsCanvas: Bool
 
     init(clip: Clip, source: Source, cube: Data? = nil, color: SourceColor = .standard, plan: TransitionPlan = TransitionPlan(),
-         scrub: ScrubSource? = nil) {
+         scrub: ScrubSource? = nil, fillsCanvas: Bool = false) {
         self.scrub = scrub
+        self.fillsCanvas = fillsCanvas
         self.cube = cube
         self.color = color
         transform = clip.transform.flatMap { $0.isIdentity ? nil : $0 }
@@ -100,6 +103,20 @@ struct RenderLayer {
         guard let r = reveal, r.kind == .wipe, t < r.end else { return nil }
         let p = r.progress(t)
         return p * p * (3 - 2 * p)
+    }
+
+    /// True when this layer is 100% opaque and covers every pixel of `canvas` at time `t`,
+    /// allowing the compositor to skip decoding and rendering all layers underneath it.
+    func occludesCanvas(at t: Double, opacity: Double) -> Bool {
+        guard fillsCanvas, opacity >= 0.999, mask == nil, greenScreen == nil, dropShadow == nil, wipe(at: t) == nil else {
+            return false
+        }
+        if let tf = transform?.at(t - fadeStart) {
+            guard tf.scale >= 1 - 1e-4 else { return false }
+            let margin = (tf.scale - 1) / 2
+            guard abs(tf.x) <= margin + 1e-4, abs(tf.y) <= margin + 1e-4 else { return false }
+        }
+        return true
     }
 }
 
@@ -190,6 +207,7 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
         [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
             kCVPixelBufferMetalCompatibilityKey as String: true,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [String: any Sendable](),
         ]
     }
 
@@ -270,11 +288,29 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                         picture: (Int, RenderLayer) -> CIImage?) -> CIImage {
         let size = instruction.canvas
         let frame = CGRect(origin: .zero, size: size)
-        var out = CIImage(color: .black).cropped(to: frame)
 
+        // Collect active layers and cull everything beneath the topmost full-frame opaque layer so covered
+        // B-roll or lower tracks never waste decode/scale/grade GPU work.
+        var active: [(index: Int, layer: RenderLayer, opacity: Double)] = []
         for (index, layer) in instruction.layers.enumerated() where t >= layer.start && t < layer.end {
             let opacity = layer.opacity(at: t)
             if opacity <= 0.001 { continue }
+            active.append((index, layer, opacity))
+        }
+        var startAt = 0
+        for i in stride(from: active.count - 1, through: 0, by: -1) {
+            let item = active[i]
+            if item.layer.occludesCanvas(at: t, opacity: item.opacity) {
+                startAt = i
+                break
+            }
+        }
+
+        var out: CIImage?
+        for i in startAt..<active.count {
+            let index = active[i].index
+            let layer = active[i].layer
+            let opacity = active[i].opacity
             var image: CIImage
             switch layer.source {
             case .track(_, let orientation), .reversed(_, let orientation, _, _, _), .decoded(_, let orientation, _, _):
@@ -320,23 +356,21 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                     .concatenating(CGAffineTransform(translationX: cx + tf.x * size.width, y: cy - tf.y * size.height))
                 image = image.transformed(by: m)
             }
-            if let cube = layer.cube {
-                // HDR: graded on the HLG signal, which runs 0...1 like the cube (highlights above standard white
-                // included), then back.
+            // Grade and Hue/Saturation/Levels: in HDR, convert to HLG once around both cubes instead of twice.
+            if layer.cube != nil || layer.adjust != nil {
                 if instruction.hdr { image = image.matchedFromWorkingSpace(to: hlg) ?? image }
-                image = image.applyingFilter("CIColorCube", parameters: [
-                    "inputCubeDimension": GradeCube.dimension,
-                    "inputCubeData": cube,
-                ])
-                if instruction.hdr { image = image.matchedToWorkingSpace(from: hlg) ?? image }
-            }
-            // Hue/Saturation and Levels, after the grade and in the same terms (in HDR, on the HLG signal).
-            if let adjust = layer.adjust {
-                if instruction.hdr { image = image.matchedFromWorkingSpace(to: hlg) ?? image }
-                image = image.applyingFilter("CIColorCube", parameters: [
-                    "inputCubeDimension": ClipEffects.adjustDimension,
-                    "inputCubeData": adjust,
-                ])
+                if let cube = layer.cube {
+                    image = image.applyingFilter("CIColorCube", parameters: [
+                        "inputCubeDimension": GradeCube.dimension,
+                        "inputCubeData": cube,
+                    ])
+                }
+                if let adjust = layer.adjust {
+                    image = image.applyingFilter("CIColorCube", parameters: [
+                        "inputCubeDimension": ClipEffects.adjustDimension,
+                        "inputCubeData": adjust,
+                    ])
+                }
                 if instruction.hdr { image = image.matchedToWorkingSpace(from: hlg) ?? image }
             }
             // Its shadow last, under what's showing of it once it's been placed.
@@ -346,16 +380,23 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                     "inputAVector": CIVector(x: 0, y: 0, z: 0, w: opacity),
                 ])
             }
-            out = image.composited(over: out)
+            if let base = out {
+                out = image.composited(over: base)
+            } else if layer.occludesCanvas(at: t, opacity: opacity) {
+                out = image
+            } else {
+                out = image.composited(over: CIImage(color: .black).cropped(to: frame))
+            }
         }
+        var composed = out ?? CIImage(color: .black).cropped(to: frame)
         if instruction.offset != .zero || output != size {
-            out = out.transformed(by: CGAffineTransform(translationX: -instruction.offset.x, y: -instruction.offset.y))
+            composed = composed.transformed(by: CGAffineTransform(translationX: -instruction.offset.x, y: -instruction.offset.y))
         }
-        out = out.cropped(to: CGRect(origin: .zero, size: output))
+        composed = composed.cropped(to: CGRect(origin: .zero, size: output))
         for caption in instruction.captions where t >= caption.start && t < caption.end {
-            if let image = caption.image(output: output) { out = image.composited(over: out) }
+            if let image = caption.image(output: output) { composed = image.composited(over: composed) }
         }
-        return out.cropped(to: CGRect(origin: .zero, size: output))
+        return composed.cropped(to: CGRect(origin: .zero, size: output))
     }
 }
 

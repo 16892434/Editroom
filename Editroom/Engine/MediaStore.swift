@@ -5,7 +5,7 @@ import ImageIO
 import Accelerate
 
 /// Loaded AVFoundation objects for one imported file.
-final class MediaRuntime {
+final class MediaRuntime: @unchecked Sendable {
     let asset: AVURLAsset
     var videoTrack: AVAssetTrack?
     var audioTrack: AVAssetTrack?
@@ -181,21 +181,45 @@ final class MediaStore: ObservableObject {
     func restore(_ assets: [MediaAsset]) async -> [UUID: String] {
         var reconverted: [UUID: String] = [:]
         expect(assets)
-        for var a in assets where runtimes[a.id] == nil {
-            if a.kind == .image { loadStill(a); continue }
-            defer { opened(a.id) }
-            // Its playable copy gone, or made before sound macOS can't play was converted too (DTS, Vorbis): made again.
-            var stale = false
-            if let playable = a.playablePath, FileManager.default.fileExists(atPath: a.path) {
-                stale = FileManager.default.fileExists(atPath: playable) ? !(await FFmpeg.soundPlays(URL(fileURLWithPath: playable))) : true
+        var pending: [MediaAsset] = []
+        for a in assets where runtimes[a.id] == nil {
+            if a.kind == .image { loadStill(a) } else { pending.append(a) }
+        }
+        guard !pending.isEmpty else { return reconverted }
+        // Probe media concurrently (bounded to 4 in flight) so large projects open much faster without thrashing disk.
+        let concurrency = 4
+        await withTaskGroup(of: (MediaAsset, MediaRuntime?, String?).self) { group in
+            var next = 0
+            func enqueue(_ a: MediaAsset) {
+                group.addTask {
+                    var asset = a
+                    var converted: String?
+                    var stale = false
+                    if let playable = asset.playablePath, FileManager.default.fileExists(atPath: asset.path) {
+                        stale = FileManager.default.fileExists(atPath: playable) ? !(await FFmpeg.soundPlays(URL(fileURLWithPath: playable))) : true
+                    }
+                    if stale, let again = await FFmpeg.makePlayable(URL(fileURLWithPath: asset.path)) {
+                        asset.playablePath = again.path
+                        converted = again.path
+                    }
+                    guard FileManager.default.fileExists(atPath: asset.url.path),
+                          let (rt, _) = await Self.probe(asset.url) else { return (asset, nil, converted) }
+                    return (asset, rt, converted)
+                }
             }
-            if stale, let again = await FFmpeg.makePlayable(URL(fileURLWithPath: a.path)) {
-                a.playablePath = again.path
-                reconverted[a.id] = again.path
+            while next < min(concurrency, pending.count) {
+                enqueue(pending[next])
+                next += 1
             }
-            guard FileManager.default.fileExists(atPath: a.url.path),
-                  let (rt, _) = await Self.probe(a.url) else { continue }
-            adopt(rt, for: a)
+            for await (asset, rt, converted) in group {
+                if let converted { reconverted[asset.id] = converted }
+                if let rt { adopt(rt, for: asset) }
+                opened(asset.id)
+                if next < pending.count {
+                    enqueue(pending[next])
+                    next += 1
+                }
+            }
         }
         return reconverted
     }

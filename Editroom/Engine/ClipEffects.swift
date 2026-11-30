@@ -8,7 +8,8 @@ enum ClipEffects {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var keyTables: [ChromaKey: Data] = [:]
     nonisolated(unsafe) private static var masks: [MaskKey: CIImage] = [:]
-    private static let maskContext = CIContext(options: [.workingColorSpace: NSNull(), .outputColorSpace: NSNull()])
+    /// Shares the Metal-backed unmanaged CIContext from `TimelineCompositor` to avoid duplicate GPU caches.
+    private static var maskContext: CIContext { TimelineCompositor.context }
 
     private struct MaskKey: Hashable {
         let mask: ClipMask
@@ -250,7 +251,18 @@ enum ClipEffects {
             kCIInputBackgroundImageKey: CIImage.empty(),
             kCIInputMaskImageKey: image,
         ])
-        if shadow.blur > 0 { shade = shade.applyingGaussianBlur(sigma: shadow.blur * k / 2) }
+        let sigma = shadow.blur * k / 2
+        if sigma > 0 {
+            // Downscale large soft blurs on the GPU (4x-16x fewer pixels) and scale back up — visually identical.
+            let ds: CGFloat = sigma > 8 ? 0.25 : (sigma > 3 ? 0.5 : 1)
+            if ds < 1 {
+                shade = shade.transformed(by: CGAffineTransform(scaleX: ds, y: ds))
+                    .applyingGaussianBlur(sigma: sigma * ds)
+                    .transformed(by: CGAffineTransform(scaleX: 1 / ds, y: 1 / ds))
+            } else {
+                shade = shade.applyingGaussianBlur(sigma: sigma)
+            }
+        }
         shade = shade.transformed(by: CGAffineTransform(translationX: 0, y: -shadow.distance * k))
         return image.composited(over: shade)
     }

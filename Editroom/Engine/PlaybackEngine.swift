@@ -10,14 +10,11 @@ final class PlaybackEngine {
     /// The player being watched (silent: the sound is `audio`'s). While looping it swaps with `spare` at each loop.
     private(set) var player = AVPlayer()
     let audio = AudioStream()
-    /// What the sound was last made from, so it's only read again when something audible changed.
-    private var audioKey: AudioKey?
-    private struct AudioKey: Equatable {
-        var signature: Int?
-        var tracks: [Track]
-        var clips: [Clip]
-        var duration: Double
-    }
+    /// What the sound was last made from, so it's only built and read again when something audible changed.
+    private var audioKey: Int?
+    private var audioDuration: Double = 0
+    /// What the picture was last made from, so mute/solo/lock/audio-only edits never rebuild or flush video.
+    private var videoKey: Int?
     private(set) var duration: Double = 0
     private(set) var fps: Double = 30
     /// An HDR project: frames are half-float HLG (8-bit would clip and band its highlights).
@@ -67,50 +64,68 @@ final class PlaybackEngine {
         return t.isFinite ? max(0, t) : targetTime
     }
 
-    /// Rebuilds the player item. Changes that don't alter the edit structure only swap the video composition and mix.
+    /// Rebuilds the player item. Changes that don't alter audio or video skip building that side completely,
+    /// and visual tweaks that keep the edit structure only swap `videoComposition`.
     func rebuild(project: Project, media: MediaStore, at time: Double) {
         fps = project.fps
         hdr = project.isHDR
-        // The sound: read again only when something audible changed. Playing, the change is heard from
-        // just ahead of the playhead, with no break in the sound. Muting and soloing aren't such a change:
-        // each track's sound is silenced by its own lane, at once (unless a track ducks under another,
-        // whose sound then matters).
-        let sound = project.duration > 0
-            ? CompositionBuilder.build(project: project, media: media, renderSize: CGSize(width: 16, height: 16),
-                                       includeVideo: false, includeAudio: true, keepAllTracks: true)
-            : nil
-        let ducking = project.audioTracks.contains { $0.duckUnder != nil }
-        let key = AudioKey(signature: sound?.signature,
-                           tracks: ducking ? project.audioTracks : project.audioTracks.map { var t = $0; t.muted = false; t.solo = false; return t },
-                           clips: project.clips.filter { $0.kind == .audio }, duration: project.duration)
-        if key != audioKey {
-            audioKey = key
-            // Each track's sound is read at the rate most of it is in (by length), so it isn't resampled on the way.
-            var lanes: [UUID: (tracks: [CMPersistentTrackID], rate: Double)] = [:]
-            for (id, compTracks) in sound?.audioTracks ?? [:] {
+        let total = project.duration
+
+        // 1. Always push instant mute/solo and per-track linear gains to `AudioStream` right away.
+        audio.setAudible(Dictionary(uniqueKeysWithValues: project.audioTracks.map { ($0.id, project.isAudible($0)) }))
+        audio.setTrackGains(Dictionary(uniqueKeysWithValues: project.audioTracks.map { ($0.id, Float(dbToLinear($0.gainDB))) }))
+
+        // 2. Audio: fingerprint BEFORE building `AVMutableComposition` so mute/solo/lock/gain/video-only edits
+        //    do zero composition work and never touch running audio readers.
+        let audioClips = project.clips.filter { $0.kind == .audio }
+        let newAudioKey = Self.audioFingerprint(project: project, audioClips: audioClips, media: media)
+        if total <= 0 {
+            if audioKey != nil {
+                audioKey = nil
+                audioDuration = 0
+                audio.stop()
+                audio.load(nil, mix: nil, duration: 0, tracks: [:])
+            }
+        } else if newAudioKey != audioKey {
+            audioKey = newAudioKey
+            audioDuration = total
+            let sound = CompositionBuilder.build(project: project, media: media, renderSize: CGSize(width: 16, height: 16),
+                                                 includeVideo: false, includeAudio: true, keepAllTracks: true)
+            let ducking = project.audioTracks.contains { $0.duckUnder != nil }
+            let hasTransitions = project.clips.contains { $0.transitionIn != nil }
+            let clipsByTrack = Dictionary(grouping: audioClips, by: \.trackID)
+            var lanes: [UUID: AudioStream.LaneConfig] = [:]
+            for t in project.audioTracks {
+                let compTracks = sound?.audioTracks[t.id] ?? []
+                let tClips = clipsByTrack[t.id] ?? []
+                // Dominant sample rate by clip length so the reader doesn't resample.
                 var lengths: [Double: Double] = [:]
-                for c in key.clips where c.trackID == id {
+                var needsSpectral = false
+                for c in tClips {
+                    if abs(c.speed - 1) > 1e-6 || c.isRamped { needsSpectral = true }
                     guard let asset = c.assetID, let rate = media.runtimes[asset]?.audioRate, rate > 0 else { continue }
                     lengths[rate, default: 0] += c.duration
                 }
                 let rate = lengths.max { $0.value < $1.value }.map(\.key).flatMap { (8000...192_000).contains($0) ? $0 : nil } ?? 48000
-                lanes[id] = (compTracks, rate)
+                let laneSig = Self.trackAudioSignature(track: t, clips: tClips, project: project, media: media,
+                                                       ducking: ducking, hasTransitions: hasTransitions)
+                lanes[t.id] = AudioStream.LaneConfig(tracks: compTracks, rate: rate, needsSpectral: needsSpectral, signature: laneSig)
             }
-            // Every audio track has its renderer from the start, sound or not, so sound moved onto an empty
-            // track while playing never adds one (which would interrupt the others for a moment).
-            for t in project.audioTracks where lanes[t.id] == nil { lanes[t.id] = ([], 48000) }
-            audio.load(sound.flatMap { $0.hasAudio ? $0.composition : nil }, mix: sound?.audioMix, duration: project.duration, tracks: lanes)
+            audio.load(sound.flatMap { $0.hasAudio ? $0.composition : nil }, mix: sound?.audioMix, duration: total, tracks: lanes)
+        } else if abs(audioDuration - total) > 1e-6 {
+            audioDuration = total
+            audio.setDuration(total)
         }
-        audio.setAudible(Dictionary(uniqueKeysWithValues: project.audioTracks.map { ($0.id, project.isAudible($0)) }))
-        // The picture, silent.
-        guard let built = CompositionBuilder.build(project: project, media: media,
-                                                   renderSize: CompositionBuilder.previewSize(for: project), includeAudio: false, keepAllTracks: true) else {
+
+        // 3. Video: empty timeline tears down the player.
+        guard total > 0 else {
             abandonHandoff()
             audio.stop()
             player.replaceCurrentItem(with: nil)
             videoOutput = nil
             dropSpare()
             signature = nil
+            videoKey = nil
             duration = 0
             isSeeking = false
             // Nothing to show: the last picture goes too, so a viewer that appears now (Magic starting, full
@@ -120,8 +135,35 @@ final class PlaybackEngine {
             scrubReady = nil
             return
         }
+
+        // Fingerprint BEFORE building video so mute/solo/lock/audio-only/marker edits skip rebuilding and never
+        // reassign `item.videoComposition` on an actively playing player (which would flush the compositor).
+        let newVideoKey = Self.videoFingerprint(project: project, media: media, total: total)
+        if newVideoKey == videoKey, player.currentItem != nil {
+            duration = total
+            return
+        }
+
+        // The picture, silent.
+        guard let built = CompositionBuilder.build(project: project, media: media,
+                                                   renderSize: CompositionBuilder.previewSize(for: project), includeAudio: false, keepAllTracks: true) else {
+            abandonHandoff()
+            audio.stop()
+            player.replaceCurrentItem(with: nil)
+            videoOutput = nil
+            dropSpare()
+            signature = nil
+            videoKey = nil
+            duration = 0
+            isSeeking = false
+            lastFrame = nil
+            lastPlayerFrame = nil
+            scrubReady = nil
+            return
+        }
+        videoKey = newVideoKey
         duration = built.duration
-        instruction = built.videoComposition.instructions.first as? TimelineInstruction
+        instruction = built.scrubInstruction
         renderSize = built.videoComposition.renderSize
 
         if handingOff {
@@ -155,6 +197,115 @@ final class PlaybackEngine {
         install(item, output: output, signature: built.signature, at: time)
     }
 
+    /// Fingerprint of everything that affects the audio `AVComposition` / `AVAudioMix` (excludes track mute/solo
+    /// when nothing ducks, track lock, track gainDB which `AudioStream` applies dynamically, and non-audio edits).
+    private static func audioFingerprint(project: Project, audioClips: [Clip], media: MediaStore) -> Int {
+        var h = Hasher()
+        let ducking = project.audioTracks.contains { $0.duckUnder != nil }
+        for t in project.audioTracks {
+            h.combine(t.id)
+            h.combine(t.duckUnder)
+            h.combine(t.duckDB)
+            if ducking {
+                h.combine(t.muted)
+                h.combine(t.solo)
+            }
+        }
+        for c in audioClips {
+            h.combine(c)
+            if let id = c.assetID, let rt = media.runtimes[id] {
+                h.combine(ObjectIdentifier(rt))
+                h.combine(rt.reversedAudio != nil)
+                h.combine(rt.enhancedAudio != nil)
+            } else {
+                h.combine(0)
+            }
+            if ducking, let wf = media.waveform(c) {
+                h.combine(wf.peaks.count)
+            }
+        }
+        // Video transitions can crossfade linked audio clips; hash transition-bearing video clips when any exist.
+        if project.clips.contains(where: { $0.transitionIn != nil }) {
+            for c in project.clips where c.kind == .video {
+                h.combine(c.id); h.combine(c.trackID); h.combine(c.linkID)
+                h.combine(c.start); h.combine(c.duration); h.combine(c.sourceStart)
+                h.combine(c.transitionIn)
+            }
+        }
+        return h.finalize()
+    }
+
+    /// Per-track audio signature so `AudioStream` only restarts lanes that actually changed during live playback.
+    private static func trackAudioSignature(track: Track, clips: [Clip], project: Project, media: MediaStore,
+                                            ducking: Bool, hasTransitions: Bool) -> Int {
+        var h = Hasher()
+        h.combine(track.id)
+        h.combine(track.duckUnder)
+        h.combine(track.duckDB)
+        if let voice = track.duckUnder {
+            if let vt = project.audioTracks.first(where: { $0.id == voice }) {
+                h.combine(project.isAudible(vt))
+            }
+            for vc in project.clips where vc.trackID == voice && vc.kind == .audio {
+                h.combine(vc.start); h.combine(vc.duration); h.combine(vc.sourceStart)
+                h.combine(vc.gainDB); h.combine(vc.fadeIn); h.combine(vc.fadeOut)
+                h.combine(media.waveform(vc)?.peaks.count ?? 0)
+            }
+        }
+        for c in clips {
+            h.combine(c)
+            if let id = c.assetID, let rt = media.runtimes[id] {
+                h.combine(ObjectIdentifier(rt))
+                h.combine(rt.reversedAudio != nil)
+                h.combine(rt.enhancedAudio != nil)
+            }
+            if hasTransitions, let link = c.linkID {
+                h.combine(project.audioCrossfade(c))
+                h.combine(link)
+            }
+        }
+        return h.finalize()
+    }
+
+    /// Fingerprint of everything that affects the video `AVComposition` or `AVVideoComposition`.
+    private static func videoFingerprint(project: Project, media: MediaStore, total: Double) -> Int {
+        var h = Hasher()
+        let size = CompositionBuilder.previewSize(for: project)
+        h.combine(Int(size.width)); h.combine(Int(size.height))
+        h.combine(project.fps); h.combine(project.isHDR)
+        h.combine(CompositionBuilder.time(total).value)
+        h.combine(BaseVideo.track != nil)
+        for t in project.videoTracks {
+            h.combine(t.id)
+            h.combine(t.hidden)
+        }
+        for c in project.clips where c.kind != .audio {
+            h.combine(c)
+            if let id = c.assetID {
+                if c.kind == .image {
+                    h.combine(media.still(id).map { ObjectIdentifier($0) })
+                } else if let rt = media.runtimes[id] {
+                    h.combine(ObjectIdentifier(rt))
+                } else {
+                    h.combine(0)
+                }
+            }
+        }
+        h.combine(project.captions)
+        if let cap = project.captions, !cap.hidden {
+            h.combine(project.captionFixes)
+            for c in project.captionedClips {
+                h.combine(c.id); h.combine(c.start); h.combine(c.duration); h.combine(c.sourceStart)
+                h.combine(c.speed); h.combine(c.ramp); h.combine(c.reversed)
+                if let id = c.assetID, let tr = media.transcript(id) {
+                    h.combine(tr.words.count)
+                    h.combine(tr.language)
+                }
+            }
+        }
+        return h.finalize()
+    }
+
     /// The new edit becomes the player's at once, at `time` (a seek, so a moment's pause while playing).
     private func install(_ item: AVPlayerItem, output: AVPlayerItemVideoOutput, signature: Int, at time: Double) {
         let wasPlaying = isPlaying
@@ -182,12 +333,15 @@ final class PlaybackEngine {
             afterSeek = .startSound
             return
         }
-        let t = currentTime
-        // Far enough ahead for the output's own delay (Bluetooth headphones), so the first sound isn't late.
-        let host = CMTimeAdd(CMClockGetTime(CMClockGetHostTimeClock()), CMTime(seconds: 0.06 + audio.outputLatency, preferredTimescale: 1_000_000_000))
+        let raw = player.currentTime().seconds
+        let t = raw.isFinite ? max(0, raw) : currentTime
+        // Far enough ahead for audio queueing and the output's own delay (Bluetooth headphones), so the first sound isn't late.
+        let host = CMTimeAdd(CMClockGetTime(CMClockGetHostTimeClock()), CMTime(seconds: 0.035 + audio.outputLatency, preferredTimescale: 1_000_000_000))
         audio.setLoop(loopSpan)
         audio.start(at: t, host: host)
-        player.setRate(1, time: CompositionBuilder.time(t), atHostTime: host)
+        // Passing `.invalid` when the decoder is already parked at `t` avoids an internal re-seek/preroll on large long-GOP files.
+        let parked = raw.isFinite && abs(raw - targetTime) <= 1.2 / max(fps, 1)
+        player.setRate(1, time: parked ? .invalid : CompositionBuilder.time(t), atHostTime: host)
     }
 
     func pause() {
@@ -199,6 +353,12 @@ final class PlaybackEngine {
         afterSeek = .none
         settleHandoff()
         cancelSwap()
+    }
+
+    /// Updates `targetTime` while paused without issuing a redundant seek when the viewer is already showing that frame.
+    func setPausedTime(_ time: Double) {
+        guard !isPlaying, !isSeeking else { return }
+        targetTime = clamp(time)
     }
 
     /// What's done once a seek made while playing lands: the sound starts again where the picture lands
@@ -415,7 +575,37 @@ final class PlaybackEngine {
     /// The spare holds a new edit, getting ready to take over from the player (see `handOff`).
     private var handingOff = false
     /// How long the last hand-over's seek and decode took, to judge how far ahead the next one starts.
-    private var handoffPrep = 0.03
+    private var handoffPrep = 0.06
+
+    /// Waits for `item` and `player` to become `.readyToPlay` using KVO instead of busy-polling on MainActor.
+    private func waitReady(_ item: AVPlayerItem, player: AVPlayer, generation: Int) async -> Bool {
+        if item.status == .readyToPlay && player.status == .readyToPlay { return true }
+        if item.status == .failed || player.status == .failed { return false }
+        return await withCheckedContinuation { cont in
+            var resumed = false
+            var itemObs: NSKeyValueObservation?
+            var playerObs: NSKeyValueObservation?
+            var timeout: DispatchWorkItem?
+            @MainActor func finish(_ ok: Bool) {
+                guard !resumed else { return }
+                resumed = true
+                itemObs?.invalidate(); itemObs = nil
+                playerObs?.invalidate(); playerObs = nil
+                timeout?.cancel(); timeout = nil
+                cont.resume(returning: ok)
+            }
+            @MainActor func check() {
+                if self.priming != generation || item.status == .failed || player.status == .failed { finish(false); return }
+                if item.status == .readyToPlay && player.status == .readyToPlay { finish(true) }
+            }
+            itemObs = item.observe(\.status, options: [.new]) { _, _ in Task { @MainActor in check() } }
+            playerObs = player.observe(\.status, options: [.new]) { _, _ in Task { @MainActor in check() } }
+            let work = DispatchWorkItem { Task { @MainActor in finish(false) } }
+            timeout = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0, execute: work)
+            MainActor.assumeIsolated { check() }
+        }
+    }
 
     /// An edit that changes the timeline's structure (a clip moved, added, trimmed) needs a new player
     /// item. While playing, it's readied on the spare a little ahead of the playhead, then started at
@@ -432,25 +622,23 @@ final class PlaybackEngine {
         spareReady = false
         spare.pause()
         spare.replaceCurrentItem(with: item)
-        // Sent to about where it'll take over before it draws anything: left alone, it first makes the
-        // frame at the start, which costs a decode the playing picture needs (and, from frames decoded
-        // ahead, pushes out the ones playing).
-        spare.seek(to: CompositionBuilder.time(now + max(0.035, handoffPrep * 1.5 + 0.02) + 0.03), toleranceBefore: .zero, toleranceAfter: .zero)
+        // Fast keyframe-only hint so AVPlayer doesn't waste decoder work on frame 0 while loading.
+        let hintSlack = CMTime(seconds: 0.5, preferredTimescale: 600)
+        spare.seek(to: CompositionBuilder.time(now + max(0.06, handoffPrep * 1.5 + 0.03)),
+                   toleranceBefore: hintSlack, toleranceAfter: hintSlack)
         spareOutput = output
         spareSignature = sig
         handingOff = true
         let next = spare
         Task { @MainActor [weak self] in
-            for _ in 0..<750 where item.status != .readyToPlay || next.status != .readyToPlay {
-                if item.status == .failed { break }
-                try? await Task.sleep(nanoseconds: 2_000_000)
+            guard let self else { return }
+            guard await self.waitReady(item, player: next, generation: generation), generation == self.priming else {
+                if self.handingOff, generation == self.priming { self.settleHandoff() }
+                return
             }
-            guard let self, generation == self.priming else { return }
-            // Just long enough ahead for the seek and decode to finish before the playhead gets
-            // there: what they took last time, with room to spare. Footage that's slower to ready gets more.
-            var lead = max(0.035, self.handoffPrep * 1.5 + 0.02)
+            var lead = max(0.05, self.handoffPrep * 1.5 + 0.025)
             for _ in 0..<3 {
-                guard item.status == .readyToPlay, self.isPlaying else { break }
+                guard item.status == .readyToPlay, self.isPlaying, generation == self.priming else { break }
                 let asked = CACurrentMediaTime()
                 let target = self.player.currentTime().seconds + lead
                 guard target < end - 0.1 else { break }
@@ -460,7 +648,8 @@ final class PlaybackEngine {
                 let ready = await next.preroll(atRate: 1)
                 guard generation == self.priming else { return }
                 guard ready, self.isPlaying else { break }
-                self.handoffPrep = min(0.5, CACurrentMediaTime() - asked)
+                let elapsed = CACurrentMediaTime() - asked
+                self.handoffPrep = min(0.8, elapsed)
                 // The moment the playing one reaches `target`, read off its own clock (exact, where
                 // the time it reports is only near enough).
                 let host = CMClockGetHostTimeClock()
@@ -471,7 +660,7 @@ final class PlaybackEngine {
                     self.swapAt = at.seconds
                     return
                 }
-                lead *= 2
+                lead = max(lead * 2, self.handoffPrep * 1.6 + 0.05)
             }
             // Couldn't get ahead of the playhead (or playback stopped): put the edit in place now.
             self.settleHandoff()
@@ -542,11 +731,8 @@ final class PlaybackEngine {
         item.forwardPlaybackEndTime = CompositionBuilder.time(span.end)
         let player = spare
         Task { @MainActor [weak self] in
-            for _ in 0..<150 where item.status != .readyToPlay || player.status != .readyToPlay {
-                if item.status == .failed { return }
-                try? await Task.sleep(nanoseconds: 20_000_000)
-            }
-            guard let self, generation == self.priming, item.status == .readyToPlay, player.status == .readyToPlay else { return }
+            guard let self, await self.waitReady(item, player: player, generation: generation),
+                  generation == self.priming else { return }
             let landed = await player.seek(to: CompositionBuilder.time(span.start), toleranceBefore: .zero, toleranceAfter: .zero)
             guard landed, generation == self.priming, player.rate == 0 else { return }
             let ready = await player.preroll(atRate: 1)
@@ -715,7 +901,8 @@ final class PlaybackEngine {
         guard stillShowing else { return }
         stillShowing = false
         endScrubFrames()
-        restorePlayerFrame = true
+        // While playing, the live player supplies the very next frame; don't flash an old cached frame over it.
+        if !isPlaying { restorePlayerFrame = true }
     }
 
     func endScrubFrames() {
@@ -778,6 +965,8 @@ final class PlaybackEngine {
         audio.stop()
         audio.load(nil, mix: nil, duration: 0, tracks: [:])
         audioKey = nil
+        audioDuration = 0
+        videoKey = nil
         player.pause()
         player.replaceCurrentItem(with: nil)
         videoOutput = nil

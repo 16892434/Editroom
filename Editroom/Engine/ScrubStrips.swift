@@ -64,7 +64,8 @@ final class ScrubStrips {
         guard working == nil, !queue.isEmpty else { return }
         let (id, rt, duration) = queue.removeFirst()
         working = id
-        Task.detached(priority: .utility) { [weak self] in
+        Task.detached(priority: .background) { [weak self] in
+            await PlaybackGate.waitUntilIdle()
             let frames = await Self.build(rt, duration: duration)
             await MainActor.run {
                 guard let self else { return }
@@ -95,6 +96,7 @@ final class ScrubStrips {
         let grabber = await MainActor.run { rt.makeGenerator(maximumSize: CGSize(width: 480, height: 480), tolerance: CMTime(value: 1, timescale: 15)) }
         var frames: [Data] = []
         for i in 0..<n {
+            if PlaybackGate.isPlaying { await PlaybackGate.waitUntilIdle() }
             let t = min(max(0, duration - 0.05), Double(i) / Double(max(1, n - 1)) * duration)
             let image: CGImage? = await withCheckedContinuation { done in
                 grabber.generateCGImageAsynchronously(for: CMTime(seconds: t, preferredTimescale: 600)) { cg, _, _ in done.resume(returning: cg) }

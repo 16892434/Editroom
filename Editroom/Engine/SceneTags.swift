@@ -244,7 +244,8 @@ final class SceneTagStore: ObservableObject {
         guard working == nil, !queue.isEmpty else { return }
         let (url, isVideo, duration) = queue.removeFirst()
         working = url
-        Task.detached(priority: .utility) {
+        Task.detached(priority: .background) {
+            await PlaybackGate.waitUntilIdle()
             let result = isVideo ? await Self.seeVideo(url, duration: duration) : await Self.seePhotoDescribed(url)
             await MainActor.run {
                 let store = SceneTagStore.shared
