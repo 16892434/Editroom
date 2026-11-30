@@ -16,18 +16,34 @@ struct BuiltTimeline {
 
 /// A tiny black movie stretched under everything so the composition always has video to drive rendering.
 enum BaseVideo {
-    static var track: AVAssetTrack?
-    static var range = CMTimeRange.zero
-    private static var asset: AVURLAsset?
+    /// The file, its track and the track's length, from the one load.
+    private struct Loaded {
+        let asset: AVURLAsset
+        let track: AVAssetTrack
+        let range: CMTimeRange
+    }
 
-    static func load() async {
-        guard track == nil, let url = Bundle.main.url(forResource: "Base", withExtension: "mp4") else { return }
+    /// Loaded once, however many ask at the same time (each tab's editor, the self-test): two loads at once used to
+    /// each keep their own file, and could leave the track of the one let go, which can't be read. The base video then
+    /// silently dropped out of the composition, and exports stopped at the last clip (a title or solid at the end cut).
+    private static let loading = Task<Loaded?, Never> {
+        guard let url = Bundle.main.url(forResource: "Base", withExtension: "mp4") else { return nil }
         let a = AVURLAsset(url: url)
         guard let t = try? await a.loadTracks(withMediaType: .video).first,
-              let r = try? await t.load(.timeRange) else { return }
-        asset = a
-        range = r
-        track = t
+              let r = try? await t.load(.timeRange) else { return nil }
+        return Loaded(asset: a, track: t, range: r)
+    }
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var loaded: Loaded?
+
+    static var track: AVAssetTrack? { lock.lock(); defer { lock.unlock() }; return loaded?.track }
+    static var range: CMTimeRange { lock.lock(); defer { lock.unlock() }; return loaded?.range ?? .zero }
+
+    static func load() async {
+        let l = await loading.value
+        lock.lock()
+        loaded = l
+        lock.unlock()
     }
 }
 
