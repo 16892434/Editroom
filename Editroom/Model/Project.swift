@@ -219,14 +219,18 @@ struct Clip: Identifiable, Codable, Hashable {
         duration -= d
         if playsSource { sourceStart = max(0, newSource) }
         clampFades()
-        // A zoom stays on the picture it was on.
+        // A zoom or X/Y move stays on the picture it was on.
         transform?.zoom?.shift(by: d, length: duration)
+        transform?.xMove?.shift(by: d, length: duration)
+        transform?.yMove?.shift(by: d, length: duration)
     }
 
     mutating func trimTail(to t: Double) {
         duration = t - start
         clampFades()
         transform?.zoom?.fit(length: duration)
+        transform?.xMove?.fit(length: duration)
+        transform?.yMove?.fit(length: duration)
     }
 }
 
@@ -399,6 +403,10 @@ struct ClipTransform: Codable, Hashable {
     var y = 0.0
     /// Moving between the full frame and this framing over the clip (the zoom button on Scale).
     var zoom: ZoomMove?
+    /// Moving across X over the clip (the keyframe button on X).
+    var xMove: AxisMove?
+    /// Moving down Y over the clip (the keyframe button on Y).
+    var yMove: AxisMove?
 
     var isIdentity: Bool { self == ClipTransform() }
     static let scaleRange = 0.05...10.0
@@ -1191,6 +1199,8 @@ extension Project {
             clips[i].clampFades()
             let length = clips[i].duration
             clips[i].transform?.zoom?.fit(length: length)
+            clips[i].transform?.xMove?.fit(length: length)
+            clips[i].transform?.yMove?.fit(length: length)
         }
         // The caption track goes with the last captioned clip (deleted, or its captions taken off): it could
         // never show anything again. Undo brings both back.

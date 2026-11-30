@@ -803,9 +803,22 @@ enum MCPTools {
             // An animated zoom: seconds into the clip that it moves in and out.
             if let z = tf.zoom {
                 var zd: [String: Any] = ["mode": z.mode == .zoomIn ? "in" : z.mode == .zoomOut ? "out" : "in_out", "smooth": z.smooth]
+                if let from = z.from { zd["from"] = round3(from) }
                 if z.mode != .zoomOut { zd["in"] = [round3(z.p1), round3(z.p2)] }
                 if z.mode != .zoomIn { zd["out"] = [round3(z.p3), round3(z.p4)] }
                 t["zoom"] = zd
+            }
+            if let xm = tf.xMove {
+                var xd: [String: Any] = ["mode": xm.mode == .zoomIn ? "in" : xm.mode == .zoomOut ? "out" : "in_out", "from": round3(xm.from), "smooth": xm.smooth]
+                if xm.mode != .zoomOut { xd["in"] = [round3(xm.p1), round3(xm.p2)] }
+                if xm.mode != .zoomIn { xd["out"] = [round3(xm.p3), round3(xm.p4)] }
+                t["x_move"] = xd
+            }
+            if let ym = tf.yMove {
+                var yd: [String: Any] = ["mode": ym.mode == .zoomIn ? "in" : ym.mode == .zoomOut ? "out" : "in_out", "from": round3(ym.from), "smooth": ym.smooth]
+                if ym.mode != .zoomOut { yd["in"] = [round3(ym.p1), round3(ym.p2)] }
+                if ym.mode != .zoomIn { yd["out"] = [round3(ym.p3), round3(ym.p4)] }
+                t["y_move"] = yd
             }
             d["transform"] = t
         }
@@ -927,11 +940,24 @@ extension MCPTools {
                   "y": num("Offset down, as a fraction of the frame's height (0 is centred, positive is lower)."),
                   "focus_x": num("Instead of x: the point to frame, across the picture (0 left edge, 0.5 centre, 1 right edge). Scaled up, the picture is placed so that point is centred, as near as its edges allow."),
                   "focus_y": num("Instead of y: the point to frame, down the picture (0 top, 0.5 centre, 1 bottom)."),
-                  "zoom": ["type": "string", "enum": ["in", "in_out", "out", "off"], "description": "Animate: in (full frame to this framing), in_out (in, hold, back out at the end), out (from this framing back to the full frame), or off (stay at this framing)."],
+                  "zoom": ["type": "string", "enum": ["in", "in_out", "out", "off"], "description": "Animate: in (zoom_from/full frame to this framing), in_out (in, hold, back out at the end), out (from this framing back to zoom_from/full frame), or off (stay at this framing)."],
+                  "zoom_from": num("Starting scale when animating zoom (default 1.0, full frame)."),
                   "zoom_seconds": num("How long each move takes (default a quarter of the clip, 0.5 to 2 seconds)."),
                   "zoom_start": num("Seconds into the clip when the move starts: for in and in_out, when it starts moving in (default 0); for out, when it starts moving out (default so it ends with the clip)."),
                   "zoom_smooth": ["type": "boolean", "description": "Eased in and out (the default), or false for an even pace."],
-                  "reset": ["type": "boolean", "description": "Back to fitted and centred, with no zoom."]],
+                  "x_move": ["type": "string", "enum": ["in", "in_out", "out", "off"], "description": "Animate X (pan): in (x_from to x), in_out (move and back), out (x back to x_from), or off."],
+                  "x_from": num("Starting X offset when animating X (same units as x; default 0). Passing x_from without x_move enables a full-clip linear/eased pan."),
+                  "from_focus_x": num("Instead of x_from: starting focus point across the picture (0 left, 0.5 centre, 1 right)."),
+                  "x_seconds": num("Duration of the X move in seconds (defaults to the full clip when x_from is given, or a quarter of the clip)."),
+                  "x_start": num("Seconds into the clip when the X move starts."),
+                  "x_smooth": ["type": "boolean", "description": "Eased X move (default true), or false for constant-speed linear pan."],
+                  "y_move": ["type": "string", "enum": ["in", "in_out", "out", "off"], "description": "Animate Y (tilt): in (y_from to y), in_out (move and back), out (y back to y_from), or off."],
+                  "y_from": num("Starting Y offset when animating Y (same units as y; default 0). Passing y_from without y_move enables a full-clip pan/tilt."),
+                  "from_focus_y": num("Instead of y_from: starting focus point down the picture (0 top, 0.5 centre, 1 bottom)."),
+                  "y_seconds": num("Duration of the Y move in seconds."),
+                  "y_start": num("Seconds into the clip when the Y move starts."),
+                  "y_smooth": ["type": "boolean", "description": "Eased Y move (default true), or false for constant-speed linear motion."],
+                  "reset": ["type": "boolean", "description": "Back to fitted and centred, with no zoom or position animation."]],
                  required: ["clip_id"]),
             tool("set_title_style", "Title style", "A title's words and look. Leave out what shouldn't change.",
                  ["clip_id": str("A title clip's id."), "text": str("The words."), "font": str("A font family installed on this Mac, or \"System\"."),
@@ -1245,8 +1271,8 @@ extension MCPTools {
             guard c.isTransformable else { throw MCPToolError(c.kind == .text ? "Titles are placed with set_title_style." : "Sound has no picture to move.") }
             var tf = args["reset"] as? Bool == true ? ClipTransform() : (c.transform ?? ClipTransform())
             if let s = double(args["scale"]) { tf.scale = s.clamped(to: ClipTransform.scaleRange) }
-            if let x = double(args["x"]) { tf.x = x.clamped(to: -2...2) }
-            if let y = double(args["y"]) { tf.y = y.clamped(to: -2...2) }
+            if let x = double(args["x"]) { tf.x = x.clamped(to: -5...5) }
+            if let y = double(args["y"]) { tf.y = y.clamped(to: -5...5) }
             // Zoom: from the full frame to this framing over the clip (as the Scale field's zoom button).
             if let z = args["zoom"] as? String {
                 switch z {
@@ -1269,18 +1295,85 @@ extension MCPTools {
                         move.p1 = start ?? 0; move.p2 = move.p1 + m; move.p3 = max(move.p2, length - m); move.p4 = length
                     }
                     if let smooth = args["zoom_smooth"] as? Bool { move.smooth = smooth }
+                    if let from = double(args["zoom_from"]) {
+                        let clamped = from.clamped(to: ClipTransform.scaleRange)
+                        move.from = abs(clamped - 1) < 1e-4 ? nil : clamped
+                    }
                     move.fit(length: length)
                     tf.zoom = move
                 default:
                     throw MCPToolError("zoom is in, in_out, out or off.")
                 }
-            } else if let smooth = args["zoom_smooth"] as? Bool {
-                tf.zoom?.smooth = smooth
+            } else {
+                if let smooth = args["zoom_smooth"] as? Bool { tf.zoom?.smooth = smooth }
+                if let from = double(args["zoom_from"]) {
+                    let clamped = from.clamped(to: ClipTransform.scaleRange)
+                    tf.zoom?.from = abs(clamped - 1) < 1e-4 ? nil : clamped
+                }
             }
             // A point to frame: the picture is moved so that point is centred (kept within its edges when it fills).
-            if let fx = double(args["focus_x"]) { tf.x = (-(fx.clamped(to: 0...1) - 0.5) * tf.scale).clamped(to: -2...2) }
-            if let fy = double(args["focus_y"]) { tf.y = (-(fy.clamped(to: 0...1) - 0.5) * tf.scale).clamped(to: -2...2) }
-            if tf.fills { (tf.x, tf.y) = tf.zoomedOffset }
+            if let fx = double(args["focus_x"]) { tf.x = (-(fx.clamped(to: 0...1) - 0.5) * tf.scale).clamped(to: -5...5) }
+            if let fy = double(args["focus_y"]) { tf.y = (-(fy.clamped(to: 0...1) - 0.5) * tf.scale).clamped(to: -5...5) }
+
+            // Animated X and Y position moves (pan / tilt / dolly).
+            func parseAxisMove(prefix: String, focusKey: String, existing: AxisMove?) throws -> AxisMove? {
+                let explicitMode = args["\(prefix)_move"] as? String
+                let fromRaw = double(args["\(prefix)_from"])
+                let fromFocus = double(args[focusKey]).map { (-(($0.clamped(to: 0...1)) - 0.5) * tf.scale).clamped(to: -5...5) }
+                let fromVal = (fromFocus ?? fromRaw)?.clamped(to: -5...5)
+                let smoothArg = args["\(prefix)_smooth"] as? Bool
+                let secArg = double(args["\(prefix)_seconds"])
+                let startArg = double(args["\(prefix)_start"])
+                let modeStr = explicitMode ?? (fromVal != nil && existing == nil ? "in" : nil)
+                if let mStr = modeStr {
+                    switch mStr {
+                    case "off":
+                        return nil
+                    case "in", "in_out", "out":
+                        let mode: ZoomMove.Mode = mStr == "in" ? .zoomIn : mStr == "out" ? .zoomOut : .inOut
+                        let length = c.duration
+                        let from = fromVal ?? existing?.from ?? 0
+                        var move = AxisMove.starter(mode, from: from, length: length)
+                        // Full-clip pan by default when starting from explicit `from` in `in` mode without `*_seconds`.
+                        let defaultSpan = (explicitMode == nil && mode == .zoomIn) ? length : (move.p2 - move.p1 > 0 ? move.p2 - move.p1 : move.p4 - move.p3)
+                        let span = secArg.map { min(max($0, 0.05), mode == .inOut ? length / 2 : length) } ?? defaultSpan
+                        switch mode {
+                        case .zoomIn:
+                            move.p1 = startArg ?? 0; move.p2 = move.p1 + span; move.p3 = length; move.p4 = length
+                        case .zoomOut:
+                            move.p1 = 0; move.p2 = 0; move.p3 = startArg ?? (length - span); move.p4 = move.p3 + span
+                        case .inOut:
+                            move.p1 = startArg ?? 0; move.p2 = move.p1 + span; move.p3 = max(move.p2, length - span); move.p4 = length
+                        }
+                        move.smooth = smoothArg ?? existing?.smooth ?? true
+                        move.fit(length: length)
+                        return move
+                    default:
+                        throw MCPToolError("\(prefix)_move is in, in_out, out or off.")
+                    }
+                }
+                guard var cur = existing else { return nil }
+                if let fromVal { cur.from = fromVal }
+                if let smoothArg { cur.smooth = smoothArg }
+                if secArg != nil || startArg != nil {
+                    let length = c.duration
+                    let span = secArg.map { min(max($0, 0.05), cur.mode == .inOut ? length / 2 : length) }
+                        ?? (cur.mode == .zoomOut ? cur.p4 - cur.p3 : cur.p2 - cur.p1)
+                    switch cur.mode {
+                    case .zoomIn:
+                        cur.p1 = startArg ?? cur.p1; cur.p2 = cur.p1 + span; cur.p3 = length; cur.p4 = length
+                    case .zoomOut:
+                        cur.p1 = 0; cur.p2 = 0; cur.p3 = startArg ?? (length - span); cur.p4 = cur.p3 + span
+                    case .inOut:
+                        cur.p1 = startArg ?? cur.p1; cur.p2 = cur.p1 + span; cur.p3 = max(cur.p2, length - span); cur.p4 = length
+                    }
+                    cur.fit(length: length)
+                }
+                return cur
+            }
+            tf.xMove = try parseAxisMove(prefix: "x", focusKey: "from_focus_x", existing: tf.xMove)
+            tf.yMove = try parseAxisMove(prefix: "y", focusKey: "from_focus_y", existing: tf.yMove)
+            tf.clampOffsets()
             let set = tf
             try await perform([.change(c.id, "Transform") { q in if let i = q.index(of: c.id) { q.clips[i].transform = set.isIdentity ? nil : set } }], model, who, draft)
             return json(clipsJSON([c.id], now()))

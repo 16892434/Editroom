@@ -731,7 +731,7 @@ struct InspectorView: View {
                      },
                      onChange: { v in live { t in
                          t.scale = ((v * 10).rounded() / 1000).clamped(to: ClipTransform.scaleRange)
-                         if t.fills { (t.x, t.y) = t.zoomedOffset }
+                         t.clampOffsets()
                      } },
                      inside: AnyView(RampButton(on: clips.allSatisfy { $0.transform?.zoom != nil },
                                                 help: clips.allSatisfy({ $0.transform?.zoom != nil }) ? "Remove the zoom"
@@ -746,7 +746,7 @@ struct InspectorView: View {
                     for i in p.clips.indices where zoomIDs.contains(p.clips[i].id) {
                         var t = p.clips[i].transform ?? ClipTransform()
                         t.zoom = z.scaled(from: c.duration, to: p.clips[i].duration)
-                        if let scale { t.scale = scale; (t.x, t.y) = t.zoomedOffset }
+                        if let scale { t.scale = scale; t.clampOffsets() }
                         p.clips[i].transform = t
                     }
                 }
@@ -772,34 +772,112 @@ struct InspectorView: View {
                 .id(c.id)
                 .transition(.opacity)
             }
-            if tf.fills {
-                // Bigger than the frame (zoomed in, or zooming): X and Y say where it frames (right and down are
-                // positive), only as far as the picture reaches. The picture itself moves the other way.
-                let m = max(0, tf.scale - 1) / 2
-                let at = tf.zoomedOffset
-                ParamRow(icon: .symbol("arrow.left.and.right"), label: "X", value: -at.x * w, range: -m * w...max(m * w, 0.001),
-                         step: 1, format: Self.tenths,
-                         onEditing: { began in
-                             if began, clips.count == 1 { model.showZoomed(clips[0].id) }
-                             done(began)
-                         },
-                         onChange: { v in live { $0.x = -((v * 10).rounded() / 10 / w).clamped(to: -m...m) } })
-                ParamRow(icon: .symbol("arrow.up.and.down"), label: "Y", value: -at.y * h, range: -m * h...max(m * h, 0.001),
-                         step: 1, format: Self.tenths,
-                         onEditing: { began in
-                             if began, clips.count == 1 { model.showZoomed(clips[0].id) }
-                             done(began)
-                         },
-                         onChange: { v in live { $0.y = -((v * 10).rounded() / 10 / h).clamped(to: -m...m) } })
-            } else {
-                // The frame's size or smaller: where the picture sits, as far as fully off the frame.
-                let reach = (1 + tf.scale) / 2
-                ParamRow(icon: .symbol("arrow.left.and.right"), label: "X", value: tf.x * w, range: -reach * w...reach * w,
-                         step: 1, format: Self.tenths, onEditing: done,
-                         onChange: { v in live { $0.x = (v * 10).rounded() / 10 / w } })
-                ParamRow(icon: .symbol("arrow.up.and.down"), label: "Y", value: tf.y * h, range: -reach * h...reach * h,
-                         step: 1, format: Self.tenths, onEditing: done,
-                         onChange: { v in live { $0.y = (v * 10).rounded() / 10 / h } })
+            let xOn = clips.allSatisfy { $0.transform?.xMove != nil }
+            let yOn = clips.allSatisfy { $0.transform?.yMove != nil }
+            let sign: Double = tf.fills ? -1 : 1
+            let reach = tf.axisReach
+            let at = tf.zoomedOffset
+            ParamRow(icon: .symbol("arrow.left.and.right"), label: "X", value: sign * at.x * w,
+                     range: -reach * w...max(reach * w, 0.001), step: 1, format: { "\(Int($0.rounded()))" },
+                     onEditing: { began in
+                         if began, clips.count == 1 { model.showAxisTarget(clips[0].id, axis: .x) }
+                         done(began)
+                     },
+                     onChange: { v in live { t in
+                         let raw = sign * (v.rounded() / w)
+                         t.x = t.clampedAxis(raw)
+                     } },
+                     inside: AnyView(RampButton(on: xOn,
+                                                help: xOn ? "Remove the X animation"
+                                                    : "Animate X: pan across the frame over the clip") {
+                         model.toggleAxisMove(.x, clips.map(\.id))
+                     }))
+            if let c = clips.first(where: { $0.transform?.xMove != nil }), let xMove = c.transform?.xMove {
+                let ctf = c.transform ?? tf
+                let xIDs = Set(clips.filter { $0.transform?.xMove != nil }.map(\.id))
+                let applyX: (AxisMove, Double?, inout Project) -> Void = { m, target, p in
+                    for i in p.clips.indices where xIDs.contains(p.clips[i].id) {
+                        var t = p.clips[i].transform ?? ClipTransform()
+                        var scaled = m.scaled(from: c.duration, to: p.clips[i].duration)
+                        scaled.from = t.clampedAxis(scaled.from)
+                        t.xMove = scaled
+                        if let target { t.x = t.clampedAxis(target) }
+                        p.clips[i].transform = t
+                    }
+                }
+                AxisGraph(clip: c, move: xMove, target: ctf.zoomedOffset.x, reach: ctf.axisReach,
+                          dimension: w, sign: ctf.fills ? -1 : 1, fps: model.project.fps,
+                          onEditing: { began in
+                              model.showPlayheadTime = began
+                              if !began {
+                                  model.commitLive()
+                                  if let back = zoomPlayhead { zoomPlayhead = nil; model.seek(to: back) }
+                              }
+                          },
+                          onChange: { m, target, focus in
+                              model.live(autoCommit: false) { p in applyX(m, target, &p) }
+                              if let focus, !model.isPlaying {
+                                  model.flushRebuild()
+                                  if zoomPlayhead == nil { zoomPlayhead = model.playhead }
+                                  model.scrub(to: c.start + focus)
+                              }
+                          },
+                          onSet: { m in
+                              model.mutate { p in applyX(m, nil, &p) }
+                          })
+                .id("\(c.id)-x")
+                .transition(.opacity)
+            }
+            ParamRow(icon: .symbol("arrow.up.and.down"), label: "Y", value: sign * at.y * h,
+                     range: -reach * h...max(reach * h, 0.001), step: 1, format: { "\(Int($0.rounded()))" },
+                     onEditing: { began in
+                         if began, clips.count == 1 { model.showAxisTarget(clips[0].id, axis: .y) }
+                         done(began)
+                     },
+                     onChange: { v in live { t in
+                         let raw = sign * (v.rounded() / h)
+                         t.y = t.clampedAxis(raw)
+                     } },
+                     inside: AnyView(RampButton(on: yOn,
+                                                help: yOn ? "Remove the Y animation"
+                                                    : "Animate Y: tilt across the frame over the clip") {
+                         model.toggleAxisMove(.y, clips.map(\.id))
+                     }))
+            if let c = clips.first(where: { $0.transform?.yMove != nil }), let yMove = c.transform?.yMove {
+                let ctf = c.transform ?? tf
+                let yIDs = Set(clips.filter { $0.transform?.yMove != nil }.map(\.id))
+                let applyY: (AxisMove, Double?, inout Project) -> Void = { m, target, p in
+                    for i in p.clips.indices where yIDs.contains(p.clips[i].id) {
+                        var t = p.clips[i].transform ?? ClipTransform()
+                        var scaled = m.scaled(from: c.duration, to: p.clips[i].duration)
+                        scaled.from = t.clampedAxis(scaled.from)
+                        t.yMove = scaled
+                        if let target { t.y = t.clampedAxis(target) }
+                        p.clips[i].transform = t
+                    }
+                }
+                AxisGraph(clip: c, move: yMove, target: ctf.zoomedOffset.y, reach: ctf.axisReach,
+                          dimension: h, sign: ctf.fills ? -1 : 1, fps: model.project.fps,
+                          onEditing: { began in
+                              model.showPlayheadTime = began
+                              if !began {
+                                  model.commitLive()
+                                  if let back = zoomPlayhead { zoomPlayhead = nil; model.seek(to: back) }
+                              }
+                          },
+                          onChange: { m, target, focus in
+                              model.live(autoCommit: false) { p in applyY(m, target, &p) }
+                              if let focus, !model.isPlaying {
+                                  model.flushRebuild()
+                                  if zoomPlayhead == nil { zoomPlayhead = model.playhead }
+                                  model.scrub(to: c.start + focus)
+                              }
+                          },
+                          onSet: { m in
+                              model.mutate { p in applyY(m, nil, &p) }
+                          })
+                .id("\(c.id)-y")
+                .transition(.opacity)
             }
         }
     }
@@ -1239,11 +1317,65 @@ struct SectionMenu {
     var isEmpty: Bool { !copyable && !resettable && remove == nil }
 }
 
+extension Notification.Name {
+    /// Sent before a section Reset/Paste/Remove so any focused inspector text field drops focus
+    /// without committing its stale text over the reset or pasted value.
+    static let inspectorDiscardFocus = Notification.Name("editroom.inspectorDiscardFocus")
+}
+
+extension NSCursor {
+    /// Four-way directional arrow cursor styled identically to macOS's `resizeLeftRight` / `resizeUpDown`
+    /// (four rounded black triangles with crisp white outlines around an open center, no cross lines).
+    static let fourWayArrow: NSCursor = {
+        let size: CGFloat = 24
+        let img = NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
+            let cx = rect.midX, cy = rect.midY
+            let inner: CGFloat = 4.2    // distance from center to each triangle's base
+            let outer: CGFloat = 9.5    // distance from center to each triangle's tip
+            let halfBase: CGFloat = 2.6 // half-width of each triangle's base
+
+            let triangles: [NSBezierPath] = [
+                // Up
+                { let p = NSBezierPath(); p.move(to: NSPoint(x: cx, y: cy + outer)); p.line(to: NSPoint(x: cx + halfBase, y: cy + inner)); p.line(to: NSPoint(x: cx - halfBase, y: cy + inner)); p.close(); return p }(),
+                // Right
+                { let p = NSBezierPath(); p.move(to: NSPoint(x: cx + outer, y: cy)); p.line(to: NSPoint(x: cx + inner, y: cy - halfBase)); p.line(to: NSPoint(x: cx + inner, y: cy + halfBase)); p.close(); return p }(),
+                // Down
+                { let p = NSBezierPath(); p.move(to: NSPoint(x: cx, y: cy - outer)); p.line(to: NSPoint(x: cx - halfBase, y: cy - inner)); p.line(to: NSPoint(x: cx + halfBase, y: cy - inner)); p.close(); return p }(),
+                // Left
+                { let p = NSBezierPath(); p.move(to: NSPoint(x: cx - outer, y: cy)); p.line(to: NSPoint(x: cx - inner, y: cy + halfBase)); p.line(to: NSPoint(x: cx - inner, y: cy - halfBase)); p.close(); return p }(),
+            ]
+
+            let shadow = NSShadow()
+            shadow.shadowColor = NSColor(white: 0, alpha: 0.35)
+            shadow.shadowOffset = NSSize(width: 0, height: -0.8)
+            shadow.shadowBlurRadius = 1.2
+            shadow.set()
+
+            NSColor.white.setStroke()
+            for p in triangles {
+                p.lineWidth = 2.2
+                p.lineJoinStyle = .round
+                p.stroke()
+            }
+
+            NSShadow().set()
+            NSColor.black.setFill()
+            for p in triangles { p.fill() }
+            return true
+        }
+        return NSCursor(image: img, hotSpot: NSPoint(x: size / 2, y: size / 2))
+    }()
+}
+
 /// Whether each section was left folded, kept by its title.
 enum InspectorSectionState {
     static func key(_ title: String) -> String { "inspector.collapsed.\(title)" }
     /// Opened, for a section that's about to appear (an effect just added).
     static func open(_ title: String) { UserDefaults.standard.set(false, forKey: key(title)) }
+    @MainActor static func discardFocus() {
+        NotificationCenter.default.post(name: .inspectorDiscardFocus, object: nil)
+        NSApp.keyWindow?.makeFirstResponder(nil)
+    }
 }
 
 private struct InspectorSection<Content: View>: View {
@@ -1349,11 +1481,11 @@ private struct SectionMenuButton: View {
         Menu {
             if menu.copyable {
                 Button("Copy \(title)") { menu.copy?() }.disabled(menu.copy == nil)
-                Button("Paste \(title)") { menu.paste?() }.disabled(menu.paste == nil)
+                Button("Paste \(title)") { InspectorSectionState.discardFocus(); menu.paste?() }.disabled(menu.paste == nil)
                 if menu.resettable || menu.remove != nil { Divider() }
             }
-            if menu.resettable { Button("Reset") { menu.reset?() }.disabled(menu.reset == nil) }
-            if let remove = menu.remove { Button("Remove Effect", action: remove) }
+            if menu.resettable { Button("Reset") { InspectorSectionState.discardFocus(); menu.reset?() }.disabled(menu.reset == nil) }
+            if let remove = menu.remove { Button("Remove Effect") { InspectorSectionState.discardFocus(); remove() } }
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 11, weight: .bold))
@@ -1531,6 +1663,13 @@ private struct ParamRow: View {
                     }
                     .onChange(of: value) { _, v in
                         if !focused { text = format(v) }
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: .inspectorDiscardFocus)) { _ in
+                        if focused {
+                            cancelled = true
+                            focused = false
+                            text = format(value)
+                        }
                     }
                     .onAppear { text = format(value) }
                     .arrowSteps(focused) { up, big in nudge(up: up, big: big) }
@@ -2431,9 +2570,14 @@ private struct SpeedRampGraph: View {
     /// A shape set in one go (the 2-point / 4-point buttons).
     let onSet: (Shape) -> Void
 
-    private enum Part { case inStart, inEnd, outStart, outEnd, line }
+    private enum Part { case inStart, inEnd, outStart, outEnd, line, startLine, endLine }
+    private enum DragAxis { case horizontal, vertical }
     @State private var dragging: Part?
+    @State private var dragAxis: DragAxis?
     @State private var drawn: Shape?
+    @State private var fromText = ""
+    @State private var fromCancelled = false
+    @FocusState private var fromFocused: Bool
     /// The shape the graph was in when the drag began, kept until it ends (a dot pulled away mid-drag
     /// doesn't switch it).
     @State private var draggingMode = Mode.rampIn
@@ -2520,15 +2664,15 @@ private struct SpeedRampGraph: View {
                         ctx.stroke(line, with: .color(Theme.text), lineWidth: 1.5)
                     }
                     ForEach(points(s, w: w, h: h), id: \.0) { part, p in dot(at: p, held: part == dragging) }
-                    if let part = dragging {
+                    if let part = dragging, dragAxis == .vertical {
                         let p = anchor(part, s, w: w, h: h)
-                        // The speed beside the dot, on whichever side has room.
+                        // The speed beside the dot or line while it's locked vertically.
                         let pct = "\(Int((speedAt(part, s) * 100).rounded()))%"
                         Text(pct)
                             .font(Theme.mono(10.5))
                             .foregroundStyle(Theme.text)
                             .fixedSize()
-                            .position(x: p.x > w - 44 ? p.x - 26 : p.x + 26, y: p.y < 16 ? p.y + 12 : p.y - 11)
+                            .position(x: min(max(26, p.x), w - 26), y: p.y < 16 ? p.y + 12 : p.y - 11)
                     }
                 }
                 .contentShape(Rectangle())
@@ -2537,54 +2681,62 @@ private struct SpeedRampGraph: View {
                         guard let part = hit(g.startLocation, s: s, w: w, h: h) else { return }
                         draggingMode = s.mode
                         dragging = part
+                        dragAxis = (part == .line || part == .startLine || part == .endLine) ? .vertical : nil
                         drawn = s
                         onEditing(true)
                     }
                     guard let part = dragging, var d = drawn else { return }
+                    if dragAxis == nil {
+                        let dx = abs(g.translation.width), dy = abs(g.translation.height)
+                        guard dx >= 4 || dy >= 4 else { return }
+                        dragAxis = dx >= dy ? .horizontal : .vertical
+                        (dragAxis == .horizontal ? NSCursor.resizeLeftRight : NSCursor.resizeUpDown).set()
+                    }
+                    guard let axis = dragAxis else { return }
                     let p = g.location
                     var f = Double(min(max(0, p.x), w) / w)
                     if p.x < 6 { f = 0 }
                     if p.x > w - 6 { f = 1 }
-                    switch part {
-                    case .inEnd:
+                    switch (part, axis) {
+                    case (.inEnd, .horizontal):
                         let had = d.hasIn
                         d.p2 = min(max(f, d.p1), d.p3)
                         if !d.hasIn { d.p1 = d.p2; d.start = d.mid } else if !had { d.p1 = 0; d.start = 1 }
-                        // 2-point: the right dot is also the speed it eases to.
-                        if draggingMode == .rampIn { d.mid = speed(p.y, h) }
-                    case .outStart:
+                    case (.outStart, .horizontal):
                         let had = d.hasOut
                         d.p3 = max(min(f, d.p4), d.p2)
                         if !d.hasOut { d.p4 = d.p3; d.end = d.mid } else if !had { d.p4 = 1; d.end = 1 }
-                    case .inStart:
+                    case (.inStart, .horizontal):
                         // Up to its inner dot, never onto it (pulling the inner dot back out removes a ramp).
                         d.p1 = min(f, d.p2 - 0.01)
-                        d.start = speed(p.y, h)
-                    case .outEnd:
+                    case (.outEnd, .horizontal):
                         d.p4 = max(f, d.p3 + 0.01)
-                        d.end = speed(p.y, h)
-                    case .line:
+                    case (.inEnd, .vertical), (.outStart, .vertical), (.line, _):
                         d.mid = speed(p.y, h)
+                    case (.inStart, .vertical), (.startLine, _):
+                        d.start = speed(p.y, h)
+                    case (.outEnd, .vertical), (.endLine, _):
+                        d.end = speed(p.y, h)
                     }
                     // A ramp squeezed to nothing is gone.
                     if !d.hasIn { d.p1 = 0; d.p2 = 0; d.start = d.mid }
                     if !d.hasOut { d.p3 = 1; d.p4 = 1; d.end = d.mid }
                     drawn = d
-                    onChange(d, part == .line ? nil : fraction(part, d))
+                    onChange(d, axis == .vertical ? nil : fraction(part, d))
                 }.onEnded { _ in
                     guard dragging != nil else { return }
                     dragging = nil
+                    dragAxis = nil
                     drawn = nil
+                    NSCursor.arrow.set()
                     onEditing(false)
                 })
                 .onContinuousHover { phase in
                     guard dragging == nil else { return }
                     if case .active(let p) = phase {
                         switch hit(p, s: s, w: w, h: h) {
-                        case .inEnd: (mode(s) == .rampIn ? NSCursor.openHand : NSCursor.resizeLeftRight).set()
-                        case .outStart: NSCursor.resizeLeftRight.set()
-                        case .inStart, .outEnd: NSCursor.openHand.set()
-                        case .line: NSCursor.resizeUpDown.set()
+                        case .inEnd, .outStart, .inStart, .outEnd: NSCursor.fourWayArrow.set()
+                        case .line, .startLine, .endLine: NSCursor.resizeUpDown.set()
                         case nil: NSCursor.arrow.set()
                         }
                     } else {
@@ -2593,23 +2745,66 @@ private struct SpeedRampGraph: View {
                 }
             }
             .frame(height: Self.height)
-            HStack(spacing: 0) {
+            HStack(spacing: 4) {
                 modes(s)
-                Spacer()
-                // How long the clip plays with its ramp. (A held dot's time shows on the playhead, which follows it.)
-                HStack(spacing: 4) {
-                    Text("Length")
-                        .font(.system(size: 10.5))
+                Spacer(minLength: 2)
+                HStack(spacing: 3) {
+                    Text("From")
+                        .font(.system(size: 9.5, weight: .medium))
                         .foregroundStyle(Theme.textFaint)
-                    Text(RangeReadout.length(clip.duration))
-                        .font(Theme.mono(10.5))
-                        .foregroundStyle(Theme.textDim)
+                    TextField("", text: $fromText)
+                        .textFieldStyle(.plain)
+                        .multilineTextAlignment(.trailing)
+                        .focused($fromFocused)
+                        .font(Theme.mono(10))
+                        .foregroundStyle(Theme.text)
+                        .frame(width: 36)
+                        .onSubmit { fromFocused = false }
+                        .onExitCommand { fromCancelled = true; fromFocused = false }
+                        .onChange(of: fromFocused) { _, focused in
+                            if focused {
+                                fromCancelled = false
+                            } else {
+                                if !fromCancelled { commitFrom(s) }
+                                fromText = "\(Int((shape.start * 100).rounded()))%"
+                            }
+                        }
+                        .onChange(of: s.start) { _, v in
+                            if !fromFocused { fromText = "\(Int((v * 100).rounded()))%" }
+                        }
+                        .onReceive(NotificationCenter.default.publisher(for: .inspectorDiscardFocus)) { _ in
+                            if fromFocused {
+                                fromCancelled = true
+                                fromFocused = false
+                                fromText = "\(Int((shape.start * 100).rounded()))%"
+                            }
+                        }
+                        .onAppear { fromText = "\(Int((s.start * 100).rounded()))%" }
                 }
-                .help("How long the clip plays with its ramp")
+                .padding(.horizontal, 5)
+                .frame(height: 18)
+                .background(RoundedRectangle(cornerRadius: 4).fill(Theme.bg))
+                // How long the clip plays with its ramp. (A held dot's time shows on the playhead, which follows it.)
+                Text(RangeReadout.length(clip.duration))
+                    .font(Theme.mono(10))
+                    .foregroundStyle(Theme.textDim)
+                    .help("How long the clip plays with its ramp")
             }
         }
         .padding(8)
         .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.field))
+    }
+
+    private func commitFrom(_ s: Shape) {
+        let cleaned = fromText.replacingOccurrences(of: "%", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let pct = Double(cleaned), pct.isFinite else { return }
+        let next = (pct / 100).clamped(to: Self.lo...Self.hi)
+        var d = s
+        let mirrored = abs(d.end - d.start) < 1e-4
+        d.start = next
+        if d.hasOut, mirrored { d.end = next }
+        if !d.hasIn { d.p1 = 0; d.p2 = min(0.25, d.p3) }
+        onSet(d)
     }
 
     /// In, In/Out.
@@ -2656,6 +2851,8 @@ private struct SpeedRampGraph: View {
         case .inEnd: return CGPoint(x: x(s.p2), y: y(s.mid, h))
         case .outStart: return CGPoint(x: x(s.p3), y: y(s.mid, h))
         case .line: return CGPoint(x: CGFloat(s.p2 + s.p3) / 2 * w, y: y(s.mid, h))
+        case .startLine: return CGPoint(x: CGFloat(s.p1) / 2 * w, y: y(s.start, h))
+        case .endLine: return CGPoint(x: CGFloat(s.p4 + 1) / 2 * w, y: y(s.end, h))
         }
     }
 
@@ -2667,13 +2864,15 @@ private struct SpeedRampGraph: View {
         case .outStart: s.p3
         case .outEnd: s.p4
         case .line: (s.p2 + s.p3) / 2
+        case .startLine: s.p1 / 2
+        case .endLine: (s.p4 + 1) / 2
         }
     }
 
     private func speedAt(_ part: Part, _ s: Shape) -> Double {
         switch part {
-        case .inStart: s.start
-        case .outEnd: s.end
+        case .inStart, .startLine: s.start
+        case .outEnd, .endLine: s.end
         case .inEnd, .outStart, .line: s.mid
         }
     }
@@ -2721,6 +2920,8 @@ private struct SpeedRampGraph: View {
         }
         let midY = y(s.mid, h)
         if p.x > CGFloat(s.p2) * w, p.x < CGFloat(s.p3) * w, abs(p.y - midY) < 8 { return .line }
+        if s.hasIn, p.x < CGFloat(s.p1) * w, abs(p.y - y(s.start, h)) < 8 { return .startLine }
+        if s.hasOut, p.x > CGFloat(s.p4) * w, abs(p.y - y(s.end, h)) < 8 { return .endLine }
         return nil
     }
 
@@ -2742,19 +2943,23 @@ private struct ZoomGraph: View {
     let scale: Double
     let fps: Double
     let onEditing: (Bool) -> Void
-    /// Mid-drag: the zoom, the scale, and the time into the clip of the dot held (nil for the top line).
+    /// Mid-drag: the zoom, the scale, and the time into the clip of the dot held (nil for vertical drags).
     let onChange: (ZoomMove, Double, Double?) -> Void
-    /// A change made in one go (the buttons).
+    /// A change made in one go (the buttons or typed From/To value).
     let onSet: (ZoomMove) -> Void
 
-    private enum Part { case p1, p2, p3, p4, line }
+    private enum Part { case p1, p2, p3, p4, startLine, line }
+    private enum DragAxis { case horizontal, vertical }
     @State private var dragging: Part?
+    @State private var dragAxis: DragAxis?
     @State private var drawn: (zoom: ZoomMove, scale: Double)?
+    @State private var fromText = ""
+    @State private var fromCancelled = false
+    @FocusState private var fromFocused: Bool
 
-    private static let lo = 1.0
     private static let height: CGFloat = 76
-    /// The top of the graph while a drag is under way, so it doesn't rescale under the pointer.
-    @State private var dragTop: Double?
+    /// Graph vertical bounds held during a drag so it doesn't rescale under the pointer.
+    @State private var dragBounds: (lo: Double, top: Double)?
     /// The highest top shown for this clip: the graph steps up when a zoom needs more room, never back down.
     @State private var keptTop = 0.0
 
@@ -2766,44 +2971,62 @@ private struct ZoomGraph: View {
 
     private var length: Double { max(clip.duration, 1e-6) }
 
-    private var top: Double { dragTop ?? max(Self.step(for: scale), keptTop) }
+    private var bounds: (lo: Double, top: Double) {
+        if let dragBounds { return dragBounds }
+        let hi = max(scale, zoom.startScale)
+        let lo = min(1.0, min(scale, zoom.startScale))
+        return (max(ClipTransform.scaleRange.lowerBound, lo < 0.99 ? lo * 0.85 : 1.0), max(Self.step(for: hi), keptTop))
+    }
 
     private func y(_ v: Double, _ h: CGFloat) -> CGFloat {
-        let n = (log(min(max(v, Self.lo), top)) - log(Self.lo)) / (log(top) - log(Self.lo))
+        let b = bounds
+        let n = (log(min(max(v, b.lo), b.top)) - log(b.lo)) / max(1e-6, log(b.top) - log(b.lo))
         return 6 + (h - 12) * CGFloat(1 - n)
     }
 
-    private func scale(_ y: CGFloat, _ h: CGFloat) -> Double {
+    private func scaleFromY(_ y: CGFloat, _ h: CGFloat) -> Double {
+        let b = bounds
         let n = Double(1 - (y - 6) / (h - 12))
-        let v = exp(log(Self.lo) + min(1, max(0, n)) * (log(top) - log(Self.lo)))
-        return max(1.05, (v * 100).rounded() / 100)
+        let v = exp(log(b.lo) + min(1, max(0, n)) * (log(b.top) - log(b.lo)))
+        // Gentle snap toward 100%.
+        if abs(v - 1.0) < 0.04 { return 1.0 }
+        return max(ClipTransform.scaleRange.lowerBound, (v * 100).rounded() / 100)
     }
 
     private func x(_ t: Double, _ w: CGFloat) -> CGFloat { min(max(5, CGFloat(t / length) * w), w - 5) }
 
     private func time(_ part: Part, _ z: ZoomMove) -> Double {
         switch part {
-        case .p1: z.p1
-        case .p2: z.p2
-        case .p3: z.p3
-        case .p4: z.p4
-        case .line: (z.mode == .zoomOut ? z.p3 : z.p2)
+        case .p1: return z.p1
+        case .p2: return z.p2
+        case .p3: return z.p3
+        case .p4: return z.p4
+        case .startLine: return z.mode == .zoomOut ? min(max(z.p4, 0), max(0, length - 1e-3)) : min(max(z.p1, 0), max(0, length - 1e-3))
+        case .line: return z.mode == .zoomOut ? z.p3 : z.p2
         }
     }
 
     /// The dots this mode has, and where each sits.
     private func dots(_ z: ZoomMove, _ s: Double, w: CGFloat, h: CGFloat) -> [(Part, CGPoint)] {
-        let top = y(s, h), bottom = y(1, h)
+        let yEnd = y(s, h), yStart = y(z.startScale, h)
         var out: [(Part, CGPoint)] = []
         if z.mode != .zoomOut {
-            out.append((.p1, CGPoint(x: x(z.p1, w), y: bottom)))
-            out.append((.p2, CGPoint(x: x(z.p2, w), y: top)))
+            out.append((.p1, CGPoint(x: x(z.p1, w), y: yStart)))
+            out.append((.p2, CGPoint(x: x(z.p2, w), y: yEnd)))
         }
         if z.mode != .zoomIn {
-            out.append((.p3, CGPoint(x: x(z.p3, w), y: top)))
-            out.append((.p4, CGPoint(x: x(z.p4, w), y: bottom)))
+            out.append((.p3, CGPoint(x: x(z.p3, w), y: yEnd)))
+            out.append((.p4, CGPoint(x: x(z.p4, w), y: yStart)))
         }
         return out
+    }
+
+    private func startSpans(_ z: ZoomMove) -> [(Double, Double)] {
+        switch z.mode {
+        case .zoomIn: return [(0, z.p1)]
+        case .zoomOut: return [(z.p4, length)]
+        case .inOut: return [(0, z.p1), (z.p4, length)]
+        }
     }
 
     var body: some View {
@@ -2813,69 +3036,76 @@ private struct ZoomGraph: View {
                 let w = geo.size.width, h = geo.size.height
                 ZStack(alignment: .topLeading) {
                     Canvas { ctx, _ in
-                        // The full frame, for reference.
+                        // The full frame (100%), for reference.
                         var base = Path()
-                        base.move(to: CGPoint(x: 0, y: y(1, h)))
-                        base.addLine(to: CGPoint(x: w, y: y(1, h)))
+                        let refY = y(1, h)
+                        base.move(to: CGPoint(x: 0, y: refY))
+                        base.addLine(to: CGPoint(x: w, y: refY))
                         ctx.stroke(base, with: .color(Theme.ink.opacity(0.14)), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
                         let line = curve(z, s, w: w, h: h)
                         var area = line
-                        area.addLine(to: CGPoint(x: w, y: y(1, h)))
-                        area.addLine(to: CGPoint(x: 0, y: y(1, h)))
+                        area.addLine(to: CGPoint(x: w, y: refY))
+                        area.addLine(to: CGPoint(x: 0, y: refY))
                         area.closeSubpath()
                         ctx.fill(area, with: .color(Theme.ink.opacity(0.05)))
                         ctx.stroke(line, with: .color(Theme.text), lineWidth: 1.5)
                     }
                     ForEach(dots(z, s, w: w, h: h), id: \.0) { part, p in dot(at: p, held: part == dragging) }
-                    if dragging == .line {
-                        let p = CGPoint(x: (x(lineSpan(z).0, w) + x(lineSpan(z).1, w)) / 2, y: y(s, h))
-                        Text("\(Int((s * 100).rounded()))%")
-                            .font(Theme.mono(10.5))
-                            .foregroundStyle(Theme.text)
-                            .fixedSize()
-                            .position(x: p.x, y: p.y < 16 ? p.y + 12 : p.y - 11)
-                    }
                 }
                 .contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 0).onChanged { g in
                     if dragging == nil {
                         guard let part = hit(g.startLocation, z, s, w: w, h: h) else { return }
-                        dragTop = top
+                        dragBounds = bounds
                         dragging = part
+                        dragAxis = (part == .line || part == .startLine) ? .vertical : nil
                         drawn = (z, s)
                         onEditing(true)
                     }
                     guard let part = dragging, var d = drawn else { return }
+                    if dragAxis == nil {
+                        let dx = abs(g.translation.width), dy = abs(g.translation.height)
+                        guard dx >= 4 || dy >= 4 else { return }
+                        dragAxis = dx >= dy ? .horizontal : .vertical
+                        (dragAxis == .horizontal ? NSCursor.resizeLeftRight : NSCursor.resizeUpDown).set()
+                    }
+                    guard let axis = dragAxis else { return }
                     var t = Double(min(max(0, g.location.x), w) / w) * length
                     if g.location.x < 6 { t = 0 }
                     if g.location.x > w - 6 { t = length }
                     t = (t * fps).rounded() / fps
                     let gap = 1 / fps
-                    switch part {
-                    case .p1: d.zoom.p1 = min(t, d.zoom.p2 - gap)
-                    case .p2: d.zoom.p2 = min(max(t, d.zoom.p1 + gap), d.zoom.mode == .inOut ? d.zoom.p3 : length)
-                    case .p3: d.zoom.p3 = max(min(t, d.zoom.p4 - gap), d.zoom.mode == .inOut ? d.zoom.p2 : 0)
-                    case .p4: d.zoom.p4 = max(t, d.zoom.p3 + gap)
-                    case .line: d.scale = scale(g.location.y, h)
+                    switch (part, axis) {
+                    case (.p1, .horizontal): d.zoom.p1 = min(t, d.zoom.p2 - gap)
+                    case (.p2, .horizontal): d.zoom.p2 = min(max(t, d.zoom.p1 + gap), d.zoom.mode == .inOut ? d.zoom.p3 : length)
+                    case (.p3, .horizontal): d.zoom.p3 = max(min(t, d.zoom.p4 - gap), d.zoom.mode == .inOut ? d.zoom.p2 : 0)
+                    case (.p4, .horizontal): d.zoom.p4 = max(t, d.zoom.p3 + gap)
+                    case (.p1, .vertical), (.p4, .vertical), (.startLine, _):
+                        let next = scaleFromY(g.location.y, h)
+                        d.zoom.from = abs(next - 1) < 1e-4 ? nil : next
+                    case (.p2, .vertical), (.p3, .vertical), (.line, _):
+                        d.scale = scaleFromY(g.location.y, h)
                     }
                     d.zoom.p1 = max(0, d.zoom.p1); d.zoom.p4 = min(length, d.zoom.p4)
                     drawn = d
-                    onChange(d.zoom, d.scale, part == .line ? nil : time(part, d.zoom))
+                    onChange(d.zoom, d.scale, axis == .vertical ? time(part, d.zoom) : time(part, d.zoom))
                 }.onEnded { _ in
                     guard dragging != nil else { return }
-                    if let d = drawn { keptTop = max(keptTop, Self.step(for: d.scale), dragTop ?? 0) }
+                    if let d = drawn { keptTop = max(keptTop, Self.step(for: max(d.scale, d.zoom.startScale)), dragBounds?.top ?? 0) }
                     dragging = nil
+                    dragAxis = nil
                     drawn = nil
-                    dragTop = nil
+                    dragBounds = nil
+                    NSCursor.arrow.set()
                     onEditing(false)
                 })
                 .onContinuousHover { phase in
                     guard dragging == nil else { return }
                     if case .active(let p) = phase {
                         switch hit(p, z, s, w: w, h: h) {
-                        case .line: NSCursor.resizeUpDown.set()
+                        case .line, .startLine: NSCursor.resizeUpDown.set()
                         case nil: NSCursor.arrow.set()
-                        default: NSCursor.resizeLeftRight.set()
+                        default: NSCursor.fourWayArrow.set()
                         }
                     } else {
                         NSCursor.arrow.set()
@@ -2883,15 +3113,60 @@ private struct ZoomGraph: View {
                 }
             }
             .frame(height: Self.height)
-            // The shapes on the left, smooth or linear on the right. (A held dot's time shows on the playhead.)
-            HStack(spacing: 0) {
+            // The shapes on the left, From/To scale in the middle, smooth or linear on the right.
+            HStack(spacing: 4) {
                 modes(z)
-                Spacer()
+                Spacer(minLength: 2)
+                HStack(spacing: 3) {
+                    Text(z.mode == .zoomOut ? "To" : "From")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(Theme.textFaint)
+                    TextField("", text: $fromText)
+                        .textFieldStyle(.plain)
+                        .multilineTextAlignment(.trailing)
+                        .focused($fromFocused)
+                        .font(Theme.mono(10))
+                        .foregroundStyle(Theme.text)
+                        .frame(width: 36)
+                        .onSubmit { fromFocused = false }
+                        .onExitCommand { fromCancelled = true; fromFocused = false }
+                        .onChange(of: fromFocused) { _, focused in
+                            if focused {
+                                fromCancelled = false
+                            } else {
+                                if !fromCancelled { commitFrom(z) }
+                                fromText = "\(Int((zoom.startScale * 100).rounded()))%"
+                            }
+                        }
+                        .onChange(of: zoom.startScale) { _, v in
+                            if !fromFocused { fromText = "\(Int((v * 100).rounded()))%" }
+                        }
+                        .onReceive(NotificationCenter.default.publisher(for: .inspectorDiscardFocus)) { _ in
+                            if fromFocused {
+                                fromCancelled = true
+                                fromFocused = false
+                                fromText = "\(Int((zoom.startScale * 100).rounded()))%"
+                            }
+                        }
+                        .onAppear { fromText = "\(Int((z.startScale * 100).rounded()))%" }
+                }
+                .padding(.horizontal, 5)
+                .frame(height: 18)
+                .background(RoundedRectangle(cornerRadius: 4).fill(Theme.bg))
                 easing(z)
             }
         }
         .padding(8)
         .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.field))
+    }
+
+    private func commitFrom(_ z: ZoomMove) {
+        let cleaned = fromText.replacingOccurrences(of: "%", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let pct = Double(cleaned), pct.isFinite else { return }
+        let next = (pct / 100).clamped(to: ClipTransform.scaleRange)
+        var d = z
+        d.from = abs(next - 1) < 1e-4 ? nil : next
+        if d != z { onSet(d) }
     }
 
     /// In, In/Out, Out.
@@ -2925,11 +3200,12 @@ private struct ZoomGraph: View {
         .background(RoundedRectangle(cornerRadius: 4).fill(Theme.bg))
     }
 
-    /// Another mode, starting fresh for it (keeping smooth or linear). Remembered for new zooms.
+    /// Another mode, starting fresh for it (keeping smooth or linear and starting scale).
     private func pick(_ m: ZoomMove.Mode) {
         guard m != zoom.mode else { return }
         var d = ZoomMove.starter(m, length: length)
         d.smooth = zoom.smooth
+        d.from = zoom.from
         onSet(d)
     }
 
@@ -2945,9 +3221,10 @@ private struct ZoomGraph: View {
     private func curve(_ z: ZoomMove, _ s: Double, w: CGFloat, h: CGFloat) -> Path {
         var path = Path()
         let n = 160
+        let s0 = max(z.startScale, 1e-3), s1 = max(s, 1e-3)
         for i in 0...n {
             let u = Double(i) / Double(n) * length
-            let v = exp(log(max(s, 1e-3)) * z.amount(at: u))
+            let v = exp(log(s0) + (log(s1) - log(s0)) * z.amount(at: u))
             let pt = CGPoint(x: CGFloat(u / length) * w, y: y(v, h))
             if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
         }
@@ -2963,6 +3240,307 @@ private struct ZoomGraph: View {
         if let near { return near.part }
         let span = lineSpan(z)
         if p.x > x(span.0, w), p.x < x(span.1, w), abs(p.y - y(s, h)) < 8 { return .line }
+        for ss in startSpans(z) {
+            if p.x > x(ss.0, w), p.x < x(ss.1, w), abs(p.y - y(z.startScale, h)) < 8 { return .startLine }
+        }
+        return nil
+    }
+
+    private func dot(at p: CGPoint, held: Bool) -> some View {
+        let size: CGFloat = held ? 12 : 10
+        return Circle().fill(Theme.text).frame(width: size, height: size)
+            .overlay(Circle().strokeBorder(Theme.field, lineWidth: 2.5).padding(-2.5))
+            .position(p)
+            .allowsHitTesting(false)
+    }
+}
+
+/// An animated move on X or Y, matching `ZoomGraph`: across is the clip, up is position (-reach...+reach,
+/// with a dashed centre line at 0). Dots set both timing (left/right) and start/end position (up/down);
+/// either flat line drags its start or end position up/down, and the `From` field lets an exact start pixel
+/// be typed to match an adjacent clip.
+private struct AxisGraph: View {
+    let clip: Clip
+    let move: AxisMove
+    /// The clip's target offset (`x` or `y`) in normalized coordinates.
+    let target: Double
+    /// Half-span of the graph's vertical axis in normalized coordinates.
+    let reach: Double
+    /// Frame pixel width (for X) or height (for Y) used for readouts and typing.
+    let dimension: Double
+    /// -1 when zoomed in (matching `ParamRow` where positive X/Y frames right/down), +1 at or below 100%.
+    let sign: Double
+    let fps: Double
+    let onEditing: (Bool) -> Void
+    /// Mid-drag: the updated move, updated target offset, and time into clip of the point held.
+    let onChange: (AxisMove, Double, Double?) -> Void
+    /// One-shot update (mode pills, easing toggle, or typed `From` value).
+    let onSet: (AxisMove) -> Void
+
+    private enum Part { case p1, p2, p3, p4, startLine, endLine }
+    private enum DragAxis { case horizontal, vertical }
+    @State private var dragging: Part?
+    @State private var dragAxis: DragAxis?
+    @State private var drawn: (move: AxisMove, target: Double)?
+    @State private var fromText = ""
+    @State private var fromCancelled = false
+    @FocusState private var fromFocused: Bool
+
+    private static let height: CGFloat = 76
+    private var length: Double { max(clip.duration, 1e-6) }
+    private var span: Double { max(reach, 0.05) }
+
+    /// Converts internal normalized offset -> Y coordinate on the graph (display positive is up).
+    private func y(_ v: Double, _ h: CGFloat) -> CGFloat {
+        let disp = sign * v
+        let n = (min(max(disp, -span), span) + span) / (2 * span)
+        return 6 + (h - 12) * CGFloat(1 - n)
+    }
+
+    /// Converts Y coordinate on the graph -> internal normalized offset (whole pixels).
+    private func offset(_ y: CGFloat, _ h: CGFloat) -> Double {
+        let n = min(max(Double(1 - (y - 6) / (h - 12)), 0), 1)
+        let disp = (n * 2 - 1) * span
+        let px = (disp * dimension).rounded()
+        return sign * (px / max(dimension, 1)).clamped(to: -span...span)
+    }
+
+    private func x(_ t: Double, _ w: CGFloat) -> CGFloat { min(max(5, CGFloat(t / length) * w), w - 5) }
+
+    private func displayString(_ v: Double) -> String {
+        "\(Int((sign * v * dimension).rounded()))"
+    }
+
+    private func dots(_ m: AxisMove, _ endVal: Double, w: CGFloat, h: CGFloat) -> [(Part, CGPoint)] {
+        let yStart = y(m.from, h), yEnd = y(endVal, h)
+        var out: [(Part, CGPoint)] = []
+        if m.mode != .zoomOut {
+            out.append((.p1, CGPoint(x: x(m.p1, w), y: yStart)))
+            out.append((.p2, CGPoint(x: x(m.p2, w), y: yEnd)))
+        }
+        if m.mode != .zoomIn {
+            out.append((.p3, CGPoint(x: x(m.p3, w), y: yEnd)))
+            out.append((.p4, CGPoint(x: x(m.p4, w), y: yStart)))
+        }
+        return out
+    }
+
+    private func startSpans(_ m: AxisMove) -> [(Double, Double)] {
+        switch m.mode {
+        case .zoomIn: return [(0, m.p1)]
+        case .zoomOut: return [(m.p4, length)]
+        case .inOut: return [(0, m.p1), (m.p4, length)]
+        }
+    }
+
+    private func endSpan(_ m: AxisMove) -> (Double, Double) {
+        switch m.mode {
+        case .zoomIn: return (m.p2, length)
+        case .zoomOut: return (0, m.p3)
+        case .inOut: return (m.p2, m.p3)
+        }
+    }
+
+    private func focusTime(_ part: Part, _ m: AxisMove) -> Double {
+        switch part {
+        case .p1: return m.p1
+        case .p2: return m.p2
+        case .p3: return m.p3
+        case .p4: return m.p4
+        case .startLine: return m.startTime(length: length)
+        case .endLine: return m.targetTime(length: length)
+        }
+    }
+
+    var body: some View {
+        let m = drawn?.move ?? move, endVal = drawn?.target ?? target
+        VStack(spacing: 5) {
+            GeometryReader { geo in
+                let w = geo.size.width, h = geo.size.height
+                ZStack(alignment: .topLeading) {
+                    Canvas { ctx, _ in
+                        // Dashed centre line (0) for reference.
+                        var base = Path()
+                        let mid = y(0, h)
+                        base.move(to: CGPoint(x: 0, y: mid))
+                        base.addLine(to: CGPoint(x: w, y: mid))
+                        ctx.stroke(base, with: .color(Theme.ink.opacity(0.14)), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
+                        let line = curve(m, endVal, w: w, h: h)
+                        var area = line
+                        area.addLine(to: CGPoint(x: w, y: mid))
+                        area.addLine(to: CGPoint(x: 0, y: mid))
+                        area.closeSubpath()
+                        ctx.fill(area, with: .color(Theme.ink.opacity(0.05)))
+                        ctx.stroke(line, with: .color(Theme.text), lineWidth: 1.5)
+                    }
+                    ForEach(dots(m, endVal, w: w, h: h), id: \.0) { part, p in dot(at: p, held: part == dragging) }
+                }
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 0).onChanged { g in
+                    if dragging == nil {
+                        guard let part = hit(g.startLocation, m, endVal, w: w, h: h) else { return }
+                        dragging = part
+                        dragAxis = (part == .startLine || part == .endLine) ? .vertical : nil
+                        drawn = (m, endVal)
+                        onEditing(true)
+                    }
+                    guard let part = dragging, var d = drawn else { return }
+                    if dragAxis == nil {
+                        let dx = abs(g.translation.width), dy = abs(g.translation.height)
+                        guard dx >= 4 || dy >= 4 else { return }
+                        dragAxis = dx >= dy ? .horizontal : .vertical
+                        (dragAxis == .horizontal ? NSCursor.resizeLeftRight : NSCursor.resizeUpDown).set()
+                    }
+                    guard let axis = dragAxis else { return }
+                    var t = Double(min(max(0, g.location.x), w) / w) * length
+                    if g.location.x < 6 { t = 0 }
+                    if g.location.x > w - 6 { t = length }
+                    t = (t * fps).rounded() / fps
+                    let gap = 1 / fps
+                    switch (part, axis) {
+                    case (.p1, .horizontal):
+                        d.move.p1 = min(t, d.move.p2 - gap)
+                    case (.p2, .horizontal):
+                        d.move.p2 = min(max(t, d.move.p1 + gap), d.move.mode == .inOut ? d.move.p3 : length)
+                    case (.p3, .horizontal):
+                        d.move.p3 = max(min(t, d.move.p4 - gap), d.move.mode == .inOut ? d.move.p2 : 0)
+                    case (.p4, .horizontal):
+                        d.move.p4 = max(t, d.move.p3 + gap)
+                    case (.p1, .vertical), (.p4, .vertical), (.startLine, _):
+                        d.move.from = offset(g.location.y, h)
+                    case (.p2, .vertical), (.p3, .vertical), (.endLine, _):
+                        d.target = offset(g.location.y, h)
+                    }
+                    d.move.p1 = max(0, d.move.p1); d.move.p4 = min(length, d.move.p4)
+                    drawn = d
+                    onChange(d.move, d.target, focusTime(part, d.move))
+                }.onEnded { _ in
+                    guard dragging != nil else { return }
+                    dragging = nil
+                    dragAxis = nil
+                    drawn = nil
+                    NSCursor.arrow.set()
+                    onEditing(false)
+                })
+                .onContinuousHover { phase in
+                    guard dragging == nil else { return }
+                    if case .active(let p) = phase {
+                        switch hit(p, m, endVal, w: w, h: h) {
+                        case .startLine, .endLine: NSCursor.resizeUpDown.set()
+                        case nil: NSCursor.arrow.set()
+                        default: NSCursor.fourWayArrow.set()
+                        }
+                    } else {
+                        NSCursor.arrow.set()
+                    }
+                }
+            }
+            .frame(height: Self.height)
+            // Bottom bar: In / In-Out / Out on the left, exact From/To readout in the middle, Smooth / Linear on the right.
+            HStack(spacing: 4) {
+                ShapeLabels(options: [(ZoomMove.Mode.zoomIn, "In", "Move from start to target"),
+                                      (.inOut, "In/Out", "Move to target, hold, and back"),
+                                      (.zoomOut, "Out", "Move from target back to start")],
+                            picked: m.mode) { nextMode in
+                    guard nextMode != m.mode else { return }
+                    var d = AxisMove.starter(nextMode, from: m.from, length: length)
+                    d.smooth = m.smooth
+                    onSet(d)
+                }
+                Spacer(minLength: 2)
+                HStack(spacing: 3) {
+                    Text(m.mode == .zoomOut ? "To" : "From")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(Theme.textFaint)
+                    TextField("", text: $fromText)
+                        .textFieldStyle(.plain)
+                        .multilineTextAlignment(.trailing)
+                        .focused($fromFocused)
+                        .font(Theme.mono(10))
+                        .foregroundStyle(Theme.text)
+                        .frame(width: 38)
+                        .onSubmit { fromFocused = false }
+                        .onExitCommand { fromCancelled = true; fromFocused = false }
+                        .onChange(of: fromFocused) { _, focused in
+                            if focused {
+                                fromCancelled = false
+                            } else {
+                                if !fromCancelled { commitFrom(m) }
+                                fromText = displayString(move.from)
+                            }
+                        }
+                        .onChange(of: move.from) { _, v in
+                            if !fromFocused { fromText = displayString(v) }
+                        }
+                        .onReceive(NotificationCenter.default.publisher(for: .inspectorDiscardFocus)) { _ in
+                            if fromFocused {
+                                fromCancelled = true
+                                fromFocused = false
+                                fromText = displayString(move.from)
+                            }
+                        }
+                        .onAppear { fromText = displayString(move.from) }
+                }
+                .padding(.horizontal, 5)
+                .frame(height: 18)
+                .background(RoundedRectangle(cornerRadius: 4).fill(Theme.bg))
+                HStack(spacing: 1.5) {
+                    ForEach([true, false], id: \.self) { smooth in
+                        Button {
+                            var d = m; d.smooth = smooth
+                            if d != m { onSet(d) }
+                        } label: {
+                            EaseGlyph(smooth: smooth)
+                                .stroke(Theme.text.opacity(m.smooth == smooth ? 1 : 0.55), lineWidth: 1.3)
+                                .frame(width: 9, height: 7)
+                                .frame(width: 20, height: 15)
+                                .background(RoundedRectangle(cornerRadius: 3).fill(m.smooth == smooth ? Theme.ink.opacity(0.14) : .clear))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help(smooth ? "Smooth: eases into and out of each move" : "Linear: moves at an even pace")
+                    }
+                }
+                .padding(1.5)
+                .background(RoundedRectangle(cornerRadius: 4).fill(Theme.bg))
+            }
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.field))
+    }
+
+    private func commitFrom(_ m: AxisMove) {
+        let cleaned = fromText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let px = Double(cleaned), px.isFinite, dimension > 0 else { return }
+        var d = m
+        d.from = sign * ((px * 10).rounded() / 10 / dimension).clamped(to: -span...span)
+        if d != m { onSet(d) }
+    }
+
+    private func curve(_ m: AxisMove, _ endVal: Double, w: CGFloat, h: CGFloat) -> Path {
+        var path = Path()
+        let n = 160
+        for i in 0...n {
+            let u = Double(i) / Double(n) * length
+            let v = m.from + (endVal - m.from) * m.amount(at: u)
+            let pt = CGPoint(x: CGFloat(u / length) * w, y: y(v, h))
+            if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+        }
+        return path
+    }
+
+    private func hit(_ p: CGPoint, _ m: AxisMove, _ endVal: Double, w: CGFloat, h: CGFloat) -> Part? {
+        var near: (part: Part, d: CGFloat)?
+        for (part, at) in dots(m, endVal, w: w, h: h) {
+            let d = hypot(p.x - at.x, p.y - at.y)
+            if d < 10, d < (near?.d ?? .infinity) { near = (part, d) }
+        }
+        if let near { return near.part }
+        let es = endSpan(m)
+        if p.x > x(es.0, w), p.x < x(es.1, w), abs(p.y - y(endVal, h)) < 8 { return .endLine }
+        for ss in startSpans(m) {
+            if p.x > x(ss.0, w), p.x < x(ss.1, w), abs(p.y - y(m.from, h)) < 8 { return .startLine }
+        }
         return nil
     }
 

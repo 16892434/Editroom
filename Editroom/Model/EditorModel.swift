@@ -2187,6 +2187,53 @@ final class EditorModel: ObservableObject {
         }
     }
 
+    enum TransformAxis { case x, y }
+
+    /// X or Y's diamond: turns an animated move on for one or several clips (each fitted to its own length),
+    /// or off when they all have one, as one undo step. Keeps any existing offset untouched when non-zero;
+    /// when centered (0), nudges the target slightly so the curve immediately shows a visible move.
+    func toggleAxisMove(_ axis: TransformAxis, _ ids: [UUID]) {
+        let clips = ids.compactMap { project.clip($0) }.filter(\.isTransformable)
+        guard !clips.isEmpty else { return }
+        let has: (Clip) -> Bool = { axis == .x ? $0.transform?.xMove != nil : $0.transform?.yMove != nil }
+        let allOn = clips.allSatisfy(has)
+        let set = Set(clips.map(\.id))
+        mutate { p in
+            for i in p.clips.indices where set.contains(p.clips[i].id) {
+                if allOn {
+                    if axis == .x { p.clips[i].transform?.xMove = nil } else { p.clips[i].transform?.yMove = nil }
+                    if p.clips[i].transform?.isIdentity == true { p.clips[i].transform = nil }
+                } else if !has(p.clips[i]) {
+                    var t = p.clips[i].transform ?? ClipTransform()
+                    let cur = axis == .x ? t.x : t.y
+                    let reach = t.axisReach
+                    // Centered clips get a modest starter offset so turning the keyframe on shows a clear ramp;
+                    // already-positioned clips move from 0 to their current offset losslessly.
+                    if abs(cur) < 1e-4, reach > 1e-4 {
+                        let nudge = t.fills ? -min(0.25, reach * 0.5) : min(0.25, reach * 0.5)
+                        if axis == .x { t.x = nudge } else { t.y = nudge }
+                    }
+                    let move = AxisMove.starter(ZoomMove.newMode, from: 0, length: p.clips[i].duration)
+                    if axis == .x { t.xMove = move } else { t.yMove = move }
+                    p.clips[i].transform = t
+                }
+            }
+        }
+        if !allOn, clips.count == 1 { showAxisTarget(clips[0].id, axis: axis) }
+    }
+
+    func showAxisTarget(_ id: UUID, axis: TransformAxis) {
+        guard !isPlaying, let c = project.clip(id) else { return }
+        let move = axis == .x ? c.transform?.xMove : c.transform?.yMove
+        guard let move else {
+            if c.transform?.zoom != nil { showZoomed(id) }
+            return
+        }
+        let u = playhead - c.start
+        if u >= 0, u < c.duration, move.amount(at: u) > 0.999 { return }
+        seek(to: c.start + move.targetTime(length: c.duration))
+    }
+
     func showZoomed(_ id: UUID) {
         guard !isPlaying, let c = project.clip(id), let z = c.transform?.zoom else { return }
         let u = playhead - c.start
