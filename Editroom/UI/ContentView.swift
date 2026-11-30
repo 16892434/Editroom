@@ -174,7 +174,15 @@ enum KeyCommands {
         // the timeline, which the full-screen viewer takes out of the window.
         if let w = TimelineCanvas.current?.window { editor = w }
         guard editor === window, window.attachedSheet == nil, window.sheetParent == nil,
-              !(window is NSPanel) else { return false }
+              !(window is NSPanel) else {
+            // A plain key that's a menu shortcut (⌫, S, K…) would be taken by the menu and act on the timeline behind:
+            // it goes to the window in front instead.
+            if let combo, keys.isTypedMenuKey(combo) {
+                window.sendEvent(e)
+                return true
+            }
+            return false
+        }
 
         if e.keyCode == 53, e.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty {
             if model.viewerOnly { model.toggleViewerFullScreen(); return true }

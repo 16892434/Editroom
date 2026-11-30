@@ -277,9 +277,10 @@ final class ShortcutStore: ObservableObject {
     /// For the action's menu item: its first shortcut.
     func menu(_ a: ShortcutAction) -> KeyboardShortcut? {
         guard let c = combos(a).first else { return nil }
-        // Plain Delete, Space, arrows and the like stay with the editor window (KeyCommands): as a menu
-        // shortcut, ⌫ in Settings or a sheet would delete clips.
-        if !c.command, !c.control, !c.option, c.key.count > 1 { return nil }
+        // Space, arrows and the like stay with the editor window (KeyCommands). Delete and Ripple Delete show theirs (⌫,
+        // ⇧⌫), so people can find them: typed in a text field, or in Settings or a sheet, those go to it, not the menu
+        // (ContentView's key handling), so they never delete clips from there.
+        if !c.command, !c.control, !c.option, c.key.count > 1, a != .delete, a != .rippleDelete { return nil }
         return c.keyboardShortcut
     }
 
