@@ -63,6 +63,9 @@ final class AudioStream: @unchecked Sendable {
         /// Read but not yet queued: sound further ahead than `ahead` (after a silence), held back so an
         /// edit made meanwhile still reaches it.
         var held: (buffer: CMSampleBuffer, render: CMTime, media: CMTime, length: CMTime)?
+        /// Set on a live handoff so `pump()` decodes and enqueues the first buffer immediately instead of
+        /// waiting for `limit` to catch up to `readEnd`.
+        var needsPrime = false
 
         init(_ config: LaneConfig) {
             tracks = config.tracks
@@ -129,6 +132,7 @@ final class AudioStream: @unchecked Sendable {
     private var lanes: [UUID: Lane] = [:]
     /// Pre-attached idle renderers so dragging a clip onto a brand-new audio track while playing never calls
     /// `synchronizer.addRenderer` mid-playback (which briefly interrupts every other track).
+    private static let sparePoolSize = 6
     private var spareRenderers: [AVSampleBufferAudioRenderer] = []
     /// Which tracks are heard (muted and unsoloed ones aren't); a track not listed is.
     private var audible: [UUID: Bool] = [:]
@@ -182,8 +186,8 @@ final class AudioStream: @unchecked Sendable {
         t.schedule(deadline: .now(), repeating: .milliseconds(10), leeway: .milliseconds(2))
         t.setEventHandler { [weak self] in self?.pump() }
         timer = t
-        // Pre-attach two spare renderers so creating A3/A4 while playing needs zero `addRenderer` calls.
-        for _ in 0..<2 {
+        // Pre-attach spare renderers so creating new audio tracks while playing needs zero `addRenderer` calls.
+        for _ in 0..<Self.sparePoolSize {
             let r = AVSampleBufferAudioRenderer()
             synchronizer.addRenderer(r)
             spareRenderers.append(r)
@@ -230,14 +234,24 @@ final class AudioStream: @unchecked Sendable {
             var emptying: [Lane] = []
             var joining: [Lane] = []
             var updated: [Lane] = []
+            let now = self.synchronizer.currentTime()
             // A track gone: its renderer goes, but only once stopped. Adding or taking out a renderer while the
-            // synchronizer plays interrupts every track's sound for a moment, so meanwhile it's just silent (or
-            // drains out cleanly if another lane is taking over its clip, e.g. undo of a drag to a new track).
+            // synchronizer plays interrupts every track's sound for a moment, so meanwhile it drains cleanly and
+            // once completely finished its already-attached renderer can be recycled into `spareRenderers`.
             for (id, lane) in self.lanes where tracks[id] == nil {
                 if self.playing {
                     let wasEmpty = lane.tracks.isEmpty
                     lane.tracks = []
-                    if !wasEmpty { emptying.append(lane) } else { self.silence(lane) }
+                    if !wasEmpty {
+                        emptying.append(lane)
+                    } else if lane.feed == nil, lane.queuedEnd.map({ $0.render <= now }) ?? true {
+                        // Already finished draining: recycle its warm renderer without detaching from synchronizer.
+                        lane.renderer.flush()
+                        lane.queuedEnd = nil
+                        lane.readEnd = nil
+                        self.spareRenderers.append(lane.renderer)
+                        self.lanes[id] = nil
+                    }
                 } else {
                     self.silence(lane)
                     self.synchronizer.removeRenderer(lane.renderer, at: .invalid)
@@ -254,13 +268,19 @@ final class AudioStream: @unchecked Sendable {
                     lane.needsSpectral = t.needsSpectral
                     lane.signature = t.signature
                     if t.tracks.isEmpty {
-                        if self.playing && !wasEmpty { emptying.append(lane) } else { self.silence(lane) }
+                        if self.playing {
+                            if !wasEmpty { emptying.append(lane) }
+                        } else {
+                            self.silence(lane)
+                        }
                     } else if self.playing, changed {
                         if wasEmpty { joining.append(lane) } else { updated.append(lane) }
                     }
                 } else {
                     let lane = Lane(t)
-                    if let spare = self.spareRenderers.popLast() {
+                    // Only draw from the pre-attached spare pool while playing; when stopped, attaching a fresh
+                    // renderer is glitch-free and preserves the full spare pool for the next playback session.
+                    if self.playing, let spare = self.spareRenderers.popLast() {
                         lane.renderer = spare
                     } else {
                         self.synchronizer.addRenderer(lane.renderer)
@@ -358,6 +378,16 @@ final class AudioStream: @unchecked Sendable {
                 lane.feed?.reader.cancelReading()
                 lane.renderer.flush()
             }
+            for r in self.spareRenderers { r.flush() }
+            // Top up the spare pool before starting the synchronizer so creating new tracks while playing
+            // never needs `addRenderer` mid-playback.
+            if !self.playing {
+                while self.spareRenderers.count < Self.sparePoolSize {
+                    let r = AVSampleBufferAudioRenderer()
+                    self.synchronizer.addRenderer(r)
+                    self.spareRenderers.append(r)
+                }
+            }
             let start = CompositionBuilder.time(t)
             // Render time is timeline time at the start.
             self.synchronizer.setRate(1, time: start, atHostTime: host)
@@ -371,8 +401,19 @@ final class AudioStream: @unchecked Sendable {
                 self.timerRunning = true
                 t.resume()
             }
+            // Pre-warm idle spare renderers and empty lanes with a 5ms silent buffer at `start` so their
+            // CoreAudio output queues are already initialized if a clip is dragged onto them mid-playback.
+            if let warmup = Self.makeSilentWarmupBuffer(at: start) {
+                for r in self.spareRenderers where r.isReadyForMoreMediaData {
+                    r.enqueue(warmup)
+                }
+                for lane in self.lanes.values where lane.tracks.isEmpty && lane.renderer.isReadyForMoreMediaData {
+                    lane.renderer.enqueue(warmup)
+                }
+            }
             for lane in self.lanes.values {
                 lane.held = nil
+                lane.needsPrime = false
                 lane.queuedEnd = nil
                 lane.readEnd = lane.tracks.isEmpty ? nil : (start, start)
                 lane.feed = self.makeFeed(lane, from: start, offset: .zero)
@@ -392,7 +433,7 @@ final class AudioStream: @unchecked Sendable {
             // Renderers of tracks that went while playing go now (or return to the spare pool).
             for (id, lane) in self.lanes where !self.wanted.contains(id) {
                 lane.renderer.flush()
-                if self.spareRenderers.count < 2 {
+                if self.spareRenderers.count < Self.sparePoolSize {
                     self.spareRenderers.append(lane.renderer)
                 } else {
                     self.synchronizer.removeRenderer(lane.renderer, at: .invalid)
@@ -400,15 +441,17 @@ final class AudioStream: @unchecked Sendable {
                 self.lanes[id] = nil
             }
             // Refill spare pool while stopped so future new tracks added during playback never glitch.
-            while self.spareRenderers.count < 2 {
+            while self.spareRenderers.count < Self.sparePoolSize {
                 let r = AVSampleBufferAudioRenderer()
                 self.synchronizer.addRenderer(r)
                 self.spareRenderers.append(r)
             }
+            for r in self.spareRenderers { r.flush() }
             for lane in self.lanes.values {
                 lane.feed?.reader.cancelReading()
                 lane.feed = nil
                 lane.held = nil
+                lane.needsPrime = false
                 lane.renderer.flush()
                 lane.queuedEnd = nil
                 lane.readEnd = nil
@@ -466,6 +509,7 @@ final class AudioStream: @unchecked Sendable {
             return
         }
         lane.readEnd = end
+        lane.needsPrime = true
         lane.feed = makeFeed(lane, from: end.media, offset: end.render - end.media)
         if pumpNow { pump() }
     }
@@ -542,7 +586,11 @@ final class AudioStream: @unchecked Sendable {
             }
             while lane.renderer.isReadyForMoreMediaData {
                 if let h = lane.held {
-                    guard h.render < limit else { break }
+                    let primeLimit = lane.needsPrime ? limit + CMTime(seconds: 0.5, preferredTimescale: 48000) : limit
+                    guard h.render < primeLimit else {
+                        lane.needsPrime = false
+                        break
+                    }
                     let nextEnd = (h.render + h.length, h.media + h.length)
                     // Skip all-zero gap buffers emitted by AVAssetReaderAudioMixOutput across empty timeline
                     // ranges so an idle track never queues future silence ahead of another track's handoff.
@@ -553,9 +601,10 @@ final class AudioStream: @unchecked Sendable {
                     }
                     lane.readEnd = nextEnd
                     lane.held = nil
+                    lane.needsPrime = false
                     continue
                 }
-                guard let feed = lane.feed, let end = lane.readEnd, end.render < limit else { break }
+                guard let feed = lane.feed, let end = lane.readEnd, end.render < limit || lane.needsPrime else { break }
                 guard let read = feed.output.copyNextSampleBuffer().flatMap({ Self.cut($0, at: feed.until, rate: feed.rate) }) else {
                     // This stretch is done: round the loop, or that's the end of this track's sound.
                     lane.feed = loop.flatMap { makeFeed(lane, from: $0.end, offset: feed.offset) }
@@ -569,6 +618,44 @@ final class AudioStream: @unchecked Sendable {
                 lane.held = (stamped, media + feed.offset, media, length)
             }
         }
+    }
+
+    /// Creates a tiny (256-sample, ~5ms) all-zero 48kHz stereo float32 buffer to pre-warm idle renderers.
+    private static func makeSilentWarmupBuffer(at pts: CMTime) -> CMSampleBuffer? {
+        let frames = 256
+        var asbd = AudioStreamBasicDescription(
+            mSampleRate: 48000,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: 8,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: 8,
+            mChannelsPerFrame: 2,
+            mBitsPerChannel: 32,
+            mReserved: 0
+        )
+        var fmt: CMAudioFormatDescription?
+        guard CMAudioFormatDescriptionCreate(allocator: kCFAllocatorDefault, asbd: &asbd,
+                                             layoutSize: 0, layout: nil, magicCookieSize: 0, magicCookie: nil,
+                                             extensions: nil, formatDescriptionOut: &fmt) == noErr,
+              let fmt else { return nil }
+        let byteCount = frames * Int(asbd.mBytesPerFrame)
+        var block: CMBlockBuffer?
+        guard CMBlockBufferCreateWithMemoryBlock(allocator: kCFAllocatorDefault, memoryBlock: nil,
+                                                 blockLength: byteCount, blockAllocator: kCFAllocatorDefault,
+                                                 customBlockSource: nil, offsetToData: 0, dataLength: byteCount,
+                                                 flags: kCMBlockBufferAssureMemoryNowFlag,
+                                                 blockBufferOut: &block) == kCMBlockBufferNoErr,
+              let block,
+              CMBlockBufferFillDataBytes(with: 0, blockBuffer: block, offsetIntoDestination: 0,
+                                         dataLength: byteCount) == kCMBlockBufferNoErr else { return nil }
+        var sample: CMSampleBuffer?
+        guard CMAudioSampleBufferCreateReadyWithPacketDescriptions(allocator: kCFAllocatorDefault,
+                                                                   dataBuffer: block, formatDescription: fmt,
+                                                                   sampleCount: frames, presentationTimeStamp: pts,
+                                                                   packetDescriptions: nil,
+                                                                   sampleBufferOut: &sample) == noErr else { return nil }
+        return sample
     }
 
     /// True when every 32-bit float PCM sample in the buffer is exact digital zero (e.g. empty timeline gaps).
