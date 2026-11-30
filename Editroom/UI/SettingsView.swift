@@ -104,6 +104,7 @@ private struct GeneralSettings: View {
     @ObservedObject var themes = ThemeStore.shared
     @AppStorage(MediaLayout.key) private var mediaLayout = MediaLayout.thumbnails
     @AppStorage(EditorModel.autosaveKey) private var autosave = true
+    @AppStorage(FCPXMLExporter.enabledKey) private var fcpxmlExport = false
 
     var body: some View {
         ScrollView {
@@ -142,6 +143,15 @@ private struct GeneralSettings: View {
             }
             SettingsSection("Transcription") {
                 SpeechLanguageRow()
+            }
+            SettingsSection("Export") {
+                SettingsRow("FCPXML timeline", detail: "Adds FCPXML (.fcpxml) to the Export format list for Final Cut Pro and DaVinci Resolve.") {
+                    Toggle("", isOn: $fcpxmlExport)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .tint(Theme.accent)
+                }
             }
         }
         }

@@ -4,7 +4,7 @@ import AppKit
 import VideoToolbox
 
 struct ExportSettings: Equatable {
-    enum Format: String, CaseIterable { case mp4 = "Video", wav = "Audio" }
+    enum Format: String, CaseIterable { case mp4 = "Video", wav = "Audio", fcpxml = "FCPXML" }
     enum Quality: String, CaseIterable { case high = "High", web = "Web" }
     enum Codec: String, CaseIterable { case h264 = "H.264", hevc = "HEVC" }
 
@@ -76,7 +76,13 @@ struct ExportSettings: Equatable {
         return Int(Double(size.width * size.height) * min(fps, 60) * bpp)
     }
 
-    var fileExtension: String { format == .mp4 ? "mp4" : "wav" }
+    var fileExtension: String {
+        switch format {
+        case .mp4: "mp4"
+        case .wav: "wav"
+        case .fcpxml: "fcpxml"
+        }
+    }
 }
 
 @MainActor
@@ -110,6 +116,18 @@ final class Exporter: ObservableObject {
         let project = settings.output(whole)
         progress = 0
         reached = nil
+        if settings.format == .fcpxml {
+            state = .running
+            do {
+                let title = url.deletingPathExtension().lastPathComponent
+                try FCPXMLExporter.export(project: project, title: title, to: url)
+                progress = 1
+                state = .done(url)
+            } catch {
+                state = .failed(error.localizedDescription)
+            }
+            return
+        }
         if media.needsReversedAudio(project) || media.needsEnhancedAudio(project) {
             // Reversed or enhanced clips' sound is still being made: wait for it first.
             state = .running
