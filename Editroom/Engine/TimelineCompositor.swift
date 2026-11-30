@@ -358,6 +358,7 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
             }
             // Grade and Hue/Saturation/Levels: in HDR, convert to HLG once around both cubes instead of twice.
             if layer.cube != nil || layer.adjust != nil {
+                let clipBounds = image.extent
                 if instruction.hdr { image = image.matchedFromWorkingSpace(to: hlg) ?? image }
                 if let cube = layer.cube {
                     image = image.applyingFilter("CIColorCube", parameters: [
@@ -372,6 +373,14 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                     ])
                 }
                 if instruction.hdr { image = image.matchedToWorkingSpace(from: hlg) ?? image }
+                // Core Image's YUV fast path evaluates CIColorCube at (0,0,0) outside a letterboxed/PiP/wiped
+                // clip's extent and leaves non-zero RGB with alpha 0, which SourceOver then adds onto lower
+                // tracks; `cropped(to:)` is optimized away, whereas CISourceInCompositing enforces zero outside.
+                if !clipBounds.isInfinite, !clipBounds.contains(frame) {
+                    image = image.applyingFilter("CISourceInCompositing", parameters: [
+                        kCIInputBackgroundImageKey: CIImage(color: .white).cropped(to: clipBounds),
+                    ])
+                }
             }
             // Its shadow last, under what's showing of it once it's been placed.
             if let shadow = layer.dropShadow { image = ClipEffects.shadow(image, shadow, canvas: size) }

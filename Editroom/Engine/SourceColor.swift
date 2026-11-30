@@ -72,9 +72,15 @@ enum SourceColor: Equatable {
     /// Converts a frame (as Core Image reads it from the decoder, curve still applied) to Rec.709.
     func toRec709(_ image: CIImage) -> CIImage {
         guard let cube = cube else { return image }
-        return image.applyingFilter("CIColorCube", parameters: [
+        let ext = image.extent
+        let converted = image.applyingFilter("CIColorCube", parameters: [
             "inputCubeDimension": Self.dimension,
             "inputCubeData": cube,
+        ])
+        guard !ext.isInfinite else { return converted }
+        // Keep pixels outside the source extent transparent when composited over lower tracks after scaling/PiP.
+        return converted.applyingFilter("CISourceInCompositing", parameters: [
+            kCIInputBackgroundImageKey: CIImage(color: .white).cropped(to: ext),
         ])
     }
 
