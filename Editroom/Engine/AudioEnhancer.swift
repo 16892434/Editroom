@@ -1,16 +1,17 @@
 import AVFoundation
 import Accelerate
 
-/// A file's sound split for Audio Enhance, made once and kept on disk: the voice on its own (Apple's voice
+/// A file's sound split for Voice Isolation, made once and kept on disk: the voice on its own (Apple's voice
 /// isolation), the voice polished (low cut, tone matched to a studio voice, compressed, room tail eased down), and
 /// everything else (the sound with the voice taken out). An enhanced clip plays a mix of the three, so its sliders
 /// change nothing but the mix. All three line up with the file's own time.
 enum AudioEnhancer {
     struct Stems {
+        /// The voice on its own, with a fixed, gentle polish.
         let voice: URL
-        let polished: URL
+        /// Everything else.
         let rest: URL
-        var all: [URL] { [voice, polished, rest] }
+        var all: [URL] { [voice, rest] }
     }
 
     struct Failure: LocalizedError {
@@ -27,9 +28,8 @@ enum AudioEnhancer {
 
     /// Named from the file (as reversed sound is), and the recipe's version, so a better recipe makes them again.
     static func stems(for source: URL) -> Stems {
-        let name = ReverseAudio.cacheName(for: source) + "-e26"
+        let name = ReverseAudio.cacheName(for: source) + "-v1"
         return Stems(voice: folder.appendingPathComponent(name + "-voice.wav"),
-                     polished: folder.appendingPathComponent(name + "-polished.wav"),
                      rest: folder.appendingPathComponent(name + "-rest.wav"))
     }
 
@@ -72,41 +72,30 @@ enum AudioEnhancer {
         let bands = try subtract(original, minus: isolated, to: rest)
         try check()
         progress(0.55)
-        // 4. The voice polished: low cut, tone matched, compressed, room tail eased down.
+        // 4. The voice, gently polished (fixed, no control: pushing it further only made it sound worse): EQ and light
+        // compression, lined up with the voice again (these units' delay isn't what they say either), then the air the
+        // isolation leaves out taken back from the recording while the voice speaks, and as loud as the original.
         guard let level = LoudnessMeter.measure(AVURLAsset(url: isolated), mix: nil)?.lufs else {
-            // No voice in it to speak of: the voice and polished stems are the same silence.
-            try fm.copyItem(at: isolated, to: voice)
+            // No voice in it to speak of: silence.
             try fm.copyItem(at: isolated, to: polished)
-            return try finish(voice: voice, polished: polished, rest: rest, to: stems)
+            return try finish(voice: polished, rest: rest, to: stems)
         }
-        // Every version of the voice as loud as the original was, so turning the effect on or off is a fair comparison
-        // (taking the noise out leaves the voice a few dB quieter, which sounds like less, not better).
         let target = LoudnessMeter.measure(AVURLAsset(url: original), mix: nil)?.lufs ?? level
         let leveled = scratch.appendingPathComponent("voice-leveled.caf")
         try scale(isolated, by: target - level, to: leveled)
         try check()
-        // The air the isolation leaves out (it keeps little above about 11 kHz), from the recording itself, while the
-        // voice speaks: crisp like the original (and Adobe's), with no hiss brought back between words. On the plain voice
-        // too, so a low Enhance isn't dull.
-        try addAir(to: leveled, from: original, while: isolated, level: level, to: voice)
-        try check()
-        // The polish, made from the plain voice before its air (as it always was): EQ and light compression, lined up with
-        // it again afterwards (these units' delay isn't what they say either, about 90 ms, and the two are mixed by
-        // Enhance, so the least slip would be heard as an echo), then the air added.
         let late = scratch.appendingPathComponent("rough-unaligned.caf")
-        try run(leveled, to: late, through: [equalizer(bands), dynamics(level)]) { progress(0.6 + 0.25 * $0) }
+        try run(leveled, to: late, through: [equalizer(bands), dynamics(level)]) { progress(0.6 + 0.3 * $0) }
         try check()
         let lined = scratch.appendingPathComponent("rough-lined.caf")
         try shift(late, by: try offset(of: late, against: leveled), to: lined)
         try check()
         try addAir(to: lined, from: original, while: isolated, level: level, to: rough)
         try check()
-        // 5. As loud as the original, so moving Speech doesn't change the level, never clipping.
         let polishedLevel = LoudnessMeter.measure(AVURLAsset(url: rough), mix: nil)?.lufs ?? level
         try scale(rough, by: target - polishedLevel, to: polished)
-        progress(0.9)
         progress(0.98)
-        try finish(voice: voice, polished: polished, rest: rest, to: stems)
+        try finish(voice: polished, rest: rest, to: stems)
         progress(1)
     }
 
@@ -115,8 +104,8 @@ enum AudioEnhancer {
     }
 
     /// Written as 16-bit WAV under their final names, the last one last, so a half-made set is never taken as ready.
-    private static func finish(voice: URL, polished: URL, rest: URL, to stems: Stems) throws {
-        for (from, to) in [(voice, stems.voice), (rest, stems.rest), (polished, stems.polished)] {
+    private static func finish(voice: URL, rest: URL, to stems: Stems) throws {
+        for (from, to) in [(rest, stems.rest), (voice, stems.voice)] {
             // A temporary name that still ends in .wav, so the file is written as WAV.
             let tmp = to.deletingLastPathComponent().appendingPathComponent("part-" + UUID().uuidString + ".wav")
             try? FileManager.default.removeItem(at: tmp)

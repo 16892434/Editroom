@@ -19,7 +19,7 @@ final class MediaRuntime {
     var sourceColor = SourceColor.standard
     /// The file's sound played backwards, once it's been made.
     var reversedAudio: (asset: AVURLAsset, track: AVAssetTrack, range: CMTimeRange)?
-    /// Its sound split for Audio Enhance (polished voice, voice, rest), once it's been made.
+    /// Its sound split for Voice Isolation (the voice, everything else), once it's been made.
     var enhancedAudio: [(asset: AVURLAsset, track: AVAssetTrack, range: CMTimeRange)]?
     /// Frames for playing the picture backwards.
     lazy var reverseFrames: ReverseFrames? = videoTrack.map {
@@ -91,7 +91,7 @@ final class MediaStore: ObservableObject {
     private var reversedWaveforms: [UUID: Waveform] = [:]
     private var reverseJobs: [UUID: Task<Void, Never>] = [:]
     private var enhanceJobs: [UUID: Task<Void, Never>] = [:]
-    /// Files whose sound is being split for Audio Enhance, and how far along (0...1).
+    /// Files whose sound is being split for Voice Isolation, and how far along (0...1).
     @Published private(set) var enhanceProgress: [UUID: Double] = [:]
     /// Called when a file's enhanced sound is ready, so the timeline can be rebuilt with it.
     var onEnhanceReady: (() -> Void)?
@@ -527,7 +527,7 @@ final class MediaStore: ObservableObject {
 
     // MARK: Enhanced sound
 
-    /// A file's sound split for Audio Enhance (polished voice, voice, rest), if it's ready. If it isn't, it starts being
+    /// A file's sound split for Voice Isolation (the voice, everything else), if it's ready. If it isn't, it starts being
     /// made (`enhanceProgress` shows how far, `onEnhanceReady` says when it's done).
     func enhancedAudio(_ id: UUID) -> [(asset: AVURLAsset, track: AVAssetTrack, range: CMTimeRange)]? {
         if let e = runtimes[id]?.enhancedAudio { return e }
@@ -558,7 +558,7 @@ final class MediaStore: ObservableObject {
             // Each file kept with its track: a track whose file has been let go can't be read.
             var loaded: [(AVURLAsset, AVAssetTrack, CMTimeRange)] = []
             if ready {
-                for url in [stems.polished, stems.voice, stems.rest] {
+                for url in [stems.voice, stems.rest] {
                     let file = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
                     if let t = try? await file.loadTracks(withMediaType: .audio).first, let r = try? await t.load(.timeRange) { loaded.append((file, t, r)) }
                 }
@@ -566,7 +566,7 @@ final class MediaStore: ObservableObject {
             guard let self else { return }
             self.enhanceJobs[id] = nil
             self.enhanceProgress[id] = nil
-            if loaded.count == 3, let rt = self.runtimes[id] {
+            if loaded.count == 2, let rt = self.runtimes[id] {
                 rt.enhancedAudio = loaded.map { (asset: $0.0, track: $0.1, range: $0.2) }
                 self.onEnhanceReady?()
             }
@@ -577,13 +577,13 @@ final class MediaStore: ObservableObject {
 
     /// Waits until every enhanced clip's sound is ready (before exporting).
     func prepareEnhancedAudio(for project: Project) async {
-        let ids = Set(project.clips.filter { $0.kind == .audio && $0.audioEnhance?.on == true }.compactMap(\.assetID))
+        let ids = Set(project.clips.filter { $0.kind == .audio && $0.voiceIsolation?.on == true }.compactMap(\.assetID))
         for id in ids { await prepareEnhancedAudio(id)?.value }
     }
 
     func needsEnhancedAudio(_ project: Project) -> Bool {
         project.clips.contains { c in
-            guard c.kind == .audio, c.audioEnhance?.on == true, let id = c.assetID, let rt = runtimes[id] else { return false }
+            guard c.kind == .audio, c.voiceIsolation?.on == true, let id = c.assetID, let rt = runtimes[id] else { return false }
             return rt.audioTrack != nil && rt.enhancedAudio == nil
         }
     }

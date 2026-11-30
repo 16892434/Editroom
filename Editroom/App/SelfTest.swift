@@ -59,14 +59,14 @@ enum SelfTest {
             }
             return
         }
-        // `Editroom --enhance-check <file>`: Audio Enhance's versions of a real recording, measured against it (level and
+        // `Editroom --enhance-check <file>`: Voice Isolation's versions of a real recording, measured against it (level and
         // tone), for tuning by numbers as well as by ear.
         if let i = args.firstIndex(of: "--enhance-check"), args.count > i + 1 {
             let file = URL(fileURLWithPath: args[i + 1])
-            // Optional Enhance amount (default 100).
+            // Optional Amount (default 100).
             let speech = args.count > i + 2 ? Double(args[i + 2]) ?? 100 : 100
             Task { @MainActor in
-                await enhanceCheck(file, speech: speech)
+                await enhanceCheck(file, amount: speech)
                 exit(0)
             }
             return
@@ -81,7 +81,7 @@ enum SelfTest {
     }
 
     @MainActor
-    static func enhanceCheck(_ file: URL, speech: Double = 100) async {
+    static func enhanceCheck(_ file: URL, amount: Double = 100) async {
         let media = MediaStore()
         guard let asset = await media.importFile(file) else { return log("ENHANCE CHECK can't import \(file.path)") }
         let started = Date()
@@ -114,7 +114,7 @@ enum SelfTest {
             return 10 * log10(e + 1e-12)
         }
         let original = await samples(file)
-        let names = ["voice", "polished", "rest"], urls = [stems.voice, stems.polished, stems.rest]
+        let names = ["voice", "rest"], urls = [stems.voice, stems.rest]
         var versions: [[Float]] = []
         for u in urls { versions.append(await samples(u)) }
         // Levels from the same sound track the enhancement uses (a phone video can have a second, spatial one).
@@ -125,7 +125,7 @@ enum SelfTest {
             let o = band(original, hz)
             log(String(format: "ENHANCE CHECK %5.0f Hz vs original: ", hz) + zip(names, versions).map { String(format: "%@ %+.1f", $0, band($1, hz) - o) }.joined(separator: "  "))
         }
-        // Through the timeline as it plays and exports: the clip with Audio Enhance on, against off.
+        // Through the timeline as it plays and exports: the clip with Voice Isolation on, against off.
         var p = Project()
         p.assets = [asset]
         p.clips = [Clip(trackID: p.audioTracks[0].id, kind: .audio, assetID: asset.id, start: 0, duration: asset.duration)]
@@ -134,7 +134,7 @@ enum SelfTest {
         let dir = FileManager.default.temporaryDirectory
         let off = dir.appendingPathComponent("enhance-check-off.wav"), on = dir.appendingPathComponent("enhance-check-on.wav")
         _ = await export(p, media, settings, to: off)
-        p.clips[0].audioEnhance = AudioEnhance(on: true, speech: speech, background: 10)
+        p.clips[0].voiceIsolation = VoiceIsolation(on: true, amount: amount)
         _ = await export(p, media, settings, to: on)
         let (a, b) = (await samples(off), await samples(on))
         log(String(format: "ENHANCE CHECK timeline, on vs off: level %+.1f dB", level(b) - level(a)))
@@ -457,7 +457,7 @@ enum SelfTest {
             ok = ok && pass
             ok = await export(p, media, s, to: outDir.appendingPathComponent("crossfade.wav")) && ok
         }
-        // Audio Enhance on speech with hiss and hum under it (f_speech.wav): its three sounds are made as long as the file
+        // Voice Isolation on speech with hiss and hum under it (f_speech.wav): its three sounds are made as long as the file
         // and in time with it, and an enhanced export takes the noise out between words and keeps the speech's level.
         if let speech = project.assets.first(where: { $0.path.hasSuffix("f_speech.wav") }) {
             func windows(_ url: URL, _ seconds: Double = 0.05) -> [Double] {
@@ -492,26 +492,26 @@ enum SelfTest {
             let length = (try? AVAudioFile(forReading: source)).map { Double($0.length) / $0.processingFormat.sampleRate } ?? 0
             let lengths = stems.all.compactMap { try? AVAudioFile(forReading: $0) }.map { Double($0.length) / $0.processingFormat.sampleRate }
             let whole = lengths.count == stems.all.count && lengths.allSatisfy { abs($0 - length) < 0.002 }
-            // All three in time with the file: Speech mixes the voice and the polished voice, so any slip is an echo.
-            let lags = [stems.voice, stems.polished, stems.rest].map { lag(windows(source, 0.01), windows($0, 0.01)) }
+            // Both in time with the file: any slip between them would be heard as an echo.
+            let lags = [stems.voice, stems.rest].map { lag(windows(source, 0.01), windows($0, 0.01)) }
             let behind = lags.map { abs($0) }.max() ?? 99
             let inTime = behind == 0
-            log("AUDIO ENHANCE lag voice/polished/rest \(lags.map { "\($0 * 10)ms" }.joined(separator: "/"))")
+            log("VOICE ISOLATION lag voice/rest \(lags.map { "\($0 * 10)ms" }.joined(separator: "/"))")
             // A long file stays in time all the way through (start, middle and end), not just where it was lined up.
             var drift = "none"
             if let long = project.assets.first(where: { $0.path.hasSuffix("g_speech_long.wav") }) {
                 await media.prepareEnhancedAudio(long.id)?.value
                 let ls = AudioEnhancer.stems(for: URL(fileURLWithPath: long.path))
-                let (o, v) = (windows(URL(fileURLWithPath: long.path), 0.01), windows(ls.polished, 0.01))
+                let (o, v) = (windows(URL(fileURLWithPath: long.path), 0.01), windows(ls.voice, 0.01))
                 let parts = [0.05, 0.5, 0.9].map { f -> Int in
                     let at = Int(Double(o.count) * f), n = 600
                     guard at + n < min(o.count, v.count) else { return 99 }
                     return lag(Array(o[at..<(at + n)]), Array(v[at..<(at + n)]))
                 }
                 drift = parts.map { "\($0 * 10)ms" }.joined(separator: "/")
-                if parts.contains(where: { $0 != 0 }) { log("AUDIO ENHANCE DRIFT FAIL \(drift)") ; ok = false }
+                if parts.contains(where: { $0 != 0 }) { log("VOICE ISOLATION DRIFT FAIL \(drift)") ; ok = false }
             }
-            log("AUDIO ENHANCE long file lag at start/middle/end: \(drift)")
+            log("VOICE ISOLATION long file lag at start/middle/end: \(drift)")
             // The same file three times on the timeline, from different places in it, each enhanced (and once with only the
             // first enhanced): every clip plays its sound once, as loud as the same moment played alone.
             if let long = project.assets.first(where: { $0.path.hasSuffix("g_speech_long.wav") }) {
@@ -522,7 +522,7 @@ enum SelfTest {
                     var clips: [Clip] = []
                     for (k, from) in [2.0, 20.0, 45.0].enumerated() {
                         var c = Clip(trackID: t, kind: .audio, assetID: long.id, start: Double(k) * 6, duration: 5, sourceStart: from)
-                        if allEnhanced || k == 0 { c.audioEnhance = AudioEnhance(on: true, speech: 50, background: 10) }
+                        if allEnhanced || k == 0 { c.voiceIsolation = VoiceIsolation(on: true, amount: 90) }
                         clips.append(c)
                     }
                     q.clips = clips
@@ -545,7 +545,7 @@ enum SelfTest {
                         levels.append(String(format: "%+.1f", a - b))
                     }
                     let fine = levels.allSatisfy { Double($0).map { abs($0) < 1 } ?? false }
-                    log("AUDIO ENHANCE THREE \(fine ? "OK" : "FAIL") all=\(allEnhanced) each clip vs alone (dB): \(levels.joined(separator: " "))")
+                    log("VOICE ISOLATION THREE \(fine ? "OK" : "FAIL") all=\(allEnhanced) each clip vs alone (dB): \(levels.joined(separator: " "))")
                     ok = ok && fine
                 }
             }
@@ -558,12 +558,12 @@ enum SelfTest {
             settings.format = .wav
             let before = outDir.appendingPathComponent("enhance_off.wav"), after = outDir.appendingPathComponent("enhance_on.wav")
             _ = await export(p, media, settings, to: before)
-            p.clips[0].audioEnhance = AudioEnhance(on: true, speech: 100, background: 0)
+            p.clips[0].voiceIsolation = VoiceIsolation(on: true, amount: 100)
             _ = await export(p, media, settings, to: after)
             let (w0, w1) = (windows(before), windows(after))
             let quieter = quantile(w0, 0.1) - quantile(w1, 0.1), speechKept = quantile(w1, 0.9) - quantile(w0, 0.9)
             let pass = made && whole && inTime && quieter > 15 && abs(speechKept) < 4
-            log(String(format: "AUDIO ENHANCE %@ made=%@ whole=%@ inTime=%@ noise -%.1f dB, speech %+.1f dB, took %.1fs for %.1fs",
+            log(String(format: "VOICE ISOLATION %@ made=%@ whole=%@ inTime=%@ noise -%.1f dB, speech %+.1f dB, took %.1fs for %.1fs",
                        pass ? "OK" : "FAIL", "\(made)", "\(whole)", "\(inTime)", quieter, speechKept, Date().timeIntervalSince(started), length))
             ok = ok && pass
         }

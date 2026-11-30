@@ -182,8 +182,8 @@ struct Clip: Identifiable, Codable, Hashable {
     var dropShadow: TextShadow?
     var hueSaturation: HueSaturation?
     var levels: LevelsAdjust?
-    /// Audio Enhance, on a sound clip.
-    var audioEnhance: AudioEnhance?
+    /// Voice Isolation, on a sound clip.
+    var voiceIsolation: VoiceIsolation?
 
     var isFreeze: Bool { freeze == true }
     var playsBackwards: Bool { reversed == true }
@@ -370,19 +370,14 @@ struct LevelsAdjust: Codable, Hashable {
     }
 }
 
-/// Audio Enhance, as Adobe's Enhance Speech: the voice cleaned of everything else and polished. `speech` (0-100, shown as
-/// Enhance) is how polished (0 just cleaned, 100 the whole polish), `background` (0-100) how much of everything else is
-/// kept.
-struct AudioEnhance: Codable, Hashable {
+/// Voice Isolation, as Final Cut's: the voice kept (with a fixed, gentle polish) and everything else turned down by
+/// `amount` (0-100): 0 leaves all of it, 100 takes it all out.
+struct VoiceIsolation: Codable, Hashable {
     var on = true
-    var speech = 50.0
-    var background = 10.0
+    var amount = 100.0
 
-    /// What each of a file's three made-ahead sounds plays at: the polished voice, the voice as it was, and the rest.
-    var mix: (polished: Double, voice: Double, rest: Double) {
-        let s = min(max(speech, 0), 100) / 100
-        return (s, 1 - s, min(max(background, 0), 100) / 100)
-    }
+    /// What a file's two made-ahead sounds play at: the voice, and everything else.
+    var mix: (voice: Double, rest: Double) { (1, 1 - min(max(amount, 0), 100) / 100) }
 }
 
 /// Green screen (or blue): that colour taken out of the picture. `threshold` (0-100) is how much of it goes,

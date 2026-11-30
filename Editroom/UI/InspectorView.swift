@@ -359,36 +359,28 @@ struct InspectorView: View {
         if !graded.isEmpty { colorSection(graded) }
         // Added effects, then the button to add another: one clip (a video, photo or solid) at a time.
         if !visual.isEmpty, visual.allSatisfy(\.isTransformable) { effectSections(visual) }
-        if !audio.isEmpty { audioEnhanceSection(audio) }
+        if !audio.isEmpty { voiceIsolationSection(audio) }
     }
 
-    /// Audio Enhance on the picked sound clips that have it: Enhance (how polished the voice is) and Background (how
-    /// much of everything else stays). The first time, the file's sound is split in the background (a spinner by the
-    /// title); after that the sliders and the eye change only the mix, at once.
-    @ViewBuilder private func audioEnhanceSection(_ clips: [Clip]) -> some View {
+    /// Voice Isolation on the picked sound clips that have it: Amount, how much of everything but the voice is taken out
+    /// (100% all of it). The first time, the file's sound is split in the background (a spinner by the title); after that
+    /// the slider and the eye change only the mix, at once.
+    @ViewBuilder private func voiceIsolationSection(_ clips: [Clip]) -> some View {
         let done: (Bool) -> Void = { if !$0 { model.commitLive() } }
-        if let c = clips.first(where: { $0.audioEnhance != nil }), let e = c.audioEnhance {
-            let have = clips.filter { $0.audioEnhance != nil }
+        if let c = clips.first(where: { $0.voiceIsolation != nil }), let e = c.voiceIsolation {
+            let have = clips.filter { $0.voiceIsolation != nil }
             let ids = Set(have.map(\.id))
             let files = Set(have.compactMap(\.assetID))
-            InspectorSection("Audio Enhance", menu: sectionMenu("Audio Enhance", source: have.count == 1 ? c : nil, targets: have, apply: { $0.audioEnhance = $1.audioEnhance },
-                                                                resettable: true,
-                                                                reset: e == AudioEnhance(on: e.on) ? nil : { effect(ids) { $0.audioEnhance = AudioEnhance(on: e.on) } },
-                                                                remove: { effect(ids) { $0.audioEnhance = nil } }),
-                             accessory: AnyView(CaptionEye(on: e.on) { effect(ids) { $0.audioEnhance?.on.toggle() } }),
+            InspectorSection("Voice Isolation", menu: sectionMenu("Voice Isolation", source: have.count == 1 ? c : nil, targets: have, apply: { $0.voiceIsolation = $1.voiceIsolation },
+                                                                  resettable: true,
+                                                                  reset: e == VoiceIsolation(on: e.on) ? nil : { effect(ids) { $0.voiceIsolation = VoiceIsolation(on: e.on) } },
+                                                                  remove: { effect(ids) { $0.voiceIsolation = nil } }),
+                             accessory: AnyView(CaptionEye(on: e.on) { effect(ids) { $0.voiceIsolation?.on.toggle() } }),
                              status: AnyView(EnhanceStatus(media: model.media, files: files))) {
-                Group {
-                    // How much the voice is polished (0: only cleaned of everything else).
-                    ParamRow(icon: .symbol("waveform"), label: "Enhance", value: e.speech, range: 0...100,
-                             format: { "\(Int($0.rounded()))%" }, onEditing: done,
-                             onChange: { v in liveEffect(ids) { $0.audioEnhance?.speech = v.rounded() } },
-                             labelWidth: 66)
-                    ParamRow(icon: .symbol("speaker.wave.2"), label: "Background", value: e.background, range: 0...100,
-                             format: { "\(Int($0.rounded()))%" }, onEditing: done,
-                             onChange: { v in liveEffect(ids) { $0.audioEnhance?.background = v.rounded() } },
-                             labelWidth: 66)
-                }
-                .opacity(e.on ? 1 : 0.5)
+                ParamRow(icon: .symbol("waveform"), label: "Amount", value: e.amount, range: 0...100,
+                         format: { "\(Int($0.rounded()))%" }, onEditing: done,
+                         onChange: { v in liveEffect(ids) { $0.voiceIsolation?.amount = v.rounded() } })
+                    .opacity(e.on ? 1 : 0.5)
             }
         }
     }
@@ -668,7 +660,7 @@ struct InspectorView: View {
             levels: shown("Levels", add(footage, lacking: { $0.levels == nil }) { $0.levels = LevelsAdjust() }),
             mask: shown("Mask", add(targets, lacking: { $0.mask == nil }) { $0.mask = ClipMask() }),
             greenScreen: shown("Green Screen", add(footage, lacking: { $0.greenScreen == nil }) { $0.greenScreen = ChromaKey() }),
-            audioEnhance: shown("Audio Enhance", add(voices, lacking: { $0.audioEnhance == nil }) { $0.audioEnhance = AudioEnhance() }),
+            voiceIsolation: shown("Voice Isolation", add(voices, lacking: { $0.voiceIsolation == nil }) { $0.voiceIsolation = VoiceIsolation() }),
             pastes: [paste("Paste Grade", copiedGrade, footage, lacking: { $0.grade == nil && $0.hueSaturation == nil && $0.levels == nil }) { c, v in
                          c.grade = v.color; c.hueSaturation = v.hueSaturation; c.levels = v.levels },
                      paste("Paste Hue/Saturation", model.sectionCopies["Hue/Saturation"]?.hueSaturation, footage,
@@ -677,8 +669,8 @@ struct InspectorView: View {
                      paste("Paste Mask", model.sectionCopies["Mask"]?.mask, targets, lacking: { $0.mask == nil }) { c, v in c.mask = v },
                      paste("Paste Green Screen", model.sectionCopies["Green Screen"]?.greenScreen, footage,
                            lacking: { $0.greenScreen == nil }) { c, v in c.greenScreen = v },
-                     paste("Paste Audio Enhance", model.sectionCopies["Audio Enhance"]?.audioEnhance, voices,
-                           lacking: { $0.audioEnhance == nil }) { c, v in c.audioEnhance = v }].compactMap { $0 })
+                     paste("Paste Voice Isolation", model.sectionCopies["Voice Isolation"]?.voiceIsolation, voices,
+                           lacking: { $0.voiceIsolation == nil }) { c, v in c.voiceIsolation = v }].compactMap { $0 })
     }
 
     /// The ramp button: on, a starter ramp (100%, easing into the speed in the middle of the clip,
@@ -1262,7 +1254,7 @@ private struct InspectorSection<Content: View>: View {
     let marked: Bool
     /// Beside the title (Grade's before/after eye).
     let accessory: AnyView?
-    /// Right after the title, in its colour (Audio Enhance's spinner while it works).
+    /// Right after the title, in its colour (Voice Isolation's spinner while it works).
     let status: AnyView?
     @ViewBuilder let content: Content
     // Plain state (saved to defaults by hand) so opening and closing can animate.
@@ -1893,13 +1885,13 @@ private struct AddEffectButton: View {
     let mask: (() -> Void)?
     let greenScreen: (() -> Void)?
     /// For sound: grading, masking and sound each in a group of their own.
-    var audioEnhance: (() -> Void)? = nil
+    var voiceIsolation: (() -> Void)? = nil
     /// Effects copied from another clip, to paste onto this one.
     var pastes: [(String, () -> Void)] = []
     @State private var hovering = false
 
     var body: some View {
-        if grade != nil || hueSaturation != nil || levels != nil || mask != nil || greenScreen != nil || audioEnhance != nil || !pastes.isEmpty {
+        if grade != nil || hueSaturation != nil || levels != nil || mask != nil || greenScreen != nil || voiceIsolation != nil || !pastes.isEmpty {
             Menu {
                 if let grade { Button("Color", action: grade) }
                 if let hueSaturation { Button("Hue/Saturation", action: hueSaturation) }
@@ -1908,9 +1900,9 @@ private struct AddEffectButton: View {
                 if (grade != nil || hueSaturation != nil || levels != nil) && (mask != nil || greenScreen != nil) { Divider() }
                 if let mask { Button("Mask", action: mask) }
                 if let greenScreen { Button("Green Screen", action: greenScreen) }
-                if let audioEnhance {
+                if let voiceIsolation {
                     if grade != nil || hueSaturation != nil || levels != nil || mask != nil || greenScreen != nil { Divider() }
-                    Button("Audio Enhance", action: audioEnhance)
+                    Button("Voice Isolation", action: voiceIsolation)
                 }
                 if !pastes.isEmpty {
                     Divider()
@@ -1935,7 +1927,7 @@ private struct AddEffectButton: View {
     }
 }
 
-/// While a file's sound is being split for Audio Enhance: a small spinner and how far along, beside the section's title.
+/// While a file's sound is being split for Voice Isolation: a small spinner and how far along, beside the section's title.
 private struct EnhanceStatus: View {
     @ObservedObject var media: MediaStore
     let files: Set<UUID>

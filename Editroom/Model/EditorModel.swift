@@ -2361,7 +2361,7 @@ final class EditorModel: ObservableObject {
                     c.gainDB = s.gainDB
                     c.fadeIn = min(s.fadeIn, c.duration); c.fadeOut = min(s.fadeOut, c.duration)
                     c.fadeInCurve = s.fadeInCurve; c.fadeOutCurve = s.fadeOutCurve
-                    c.audioEnhance = s.audioEnhance
+                    c.voiceIsolation = s.voiceIsolation
                 } else if let s = copied.picture {
                     c.fadeIn = min(s.fadeIn, c.duration); c.fadeOut = min(s.fadeOut, c.duration)
                     c.fadeInCurve = s.fadeInCurve; c.fadeOutCurve = s.fadeOutCurve
@@ -2388,13 +2388,13 @@ final class EditorModel: ObservableObject {
             selection.contains(c.id) && (c.transform.map { !$0.isIdentity } ?? false || c.fadeIn > 0 || c.fadeOut > 0
                 || c.gainDB != 0 || c.grade.map { !$0.isNeutral } ?? false || c.hueSaturation.map { !$0.isNeutral } ?? false
                 || c.levels.map { !$0.isNeutral } ?? false || c.mask.map { $0 != ClipMask() } ?? false
-                || c.greenScreen.map { $0 != ChromaKey() } ?? false || c.audioEnhance.map { $0 != AudioEnhance(on: $0.on) } ?? false)
+                || c.greenScreen.map { $0 != ChromaKey() } ?? false || c.voiceIsolation.map { $0 != VoiceIsolation(on: $0.on) } ?? false)
         }
     }
     var canRemoveEffects: Bool {
         project.clips.contains { c in
             selection.contains(c.id) && (c.grade != nil || c.hueSaturation != nil || c.levels != nil || c.mask != nil
-                || c.greenScreen != nil || c.dropShadow != nil || c.audioEnhance != nil)
+                || c.greenScreen != nil || c.dropShadow != nil || c.voiceIsolation != nil)
         }
     }
 
@@ -2412,7 +2412,7 @@ final class EditorModel: ObservableObject {
                 if c.levels != nil { c.levels = LevelsAdjust() }
                 if c.mask != nil { c.mask = ClipMask() }
                 if c.greenScreen != nil { c.greenScreen = ChromaKey() }
-                if c.audioEnhance != nil { c.audioEnhance = AudioEnhance() }
+                if c.voiceIsolation != nil { c.voiceIsolation = VoiceIsolation() }
                 p.clips[i] = c
             }
         }
@@ -2428,7 +2428,7 @@ final class EditorModel: ObservableObject {
                 p.clips[i].mask = nil
                 p.clips[i].greenScreen = nil
                 p.clips[i].dropShadow = nil
-                p.clips[i].audioEnhance = nil
+                p.clips[i].voiceIsolation = nil
             }
         }
     }

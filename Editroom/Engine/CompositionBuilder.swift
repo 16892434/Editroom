@@ -221,13 +221,13 @@ enum CompositionBuilder {
                         clip.sourceStart = edges.sourceTime(at: clip.start)
                         clip.duration += x.leadIn + x.tailOut
                     }
-                    // Audio Enhance: the file's three made-ahead sounds (polished voice, voice, the rest), each at its share,
+                    // Voice Isolation: the file's two made-ahead sounds (the voice, everything else), each at its share,
                     // in place of the file's own sound. Until they're made it plays as it was (a rebuild follows).
                     var sources: [(track: AVAssetTrack, range: CMTimeRange, share: Double)] = [(src, sourceRange, 1)]
-                    if let e = clip.audioEnhance, e.on, !clip.playsBackwards {
+                    if let e = clip.voiceIsolation, e.on, !clip.playsBackwards {
                         if let stems = media.enhancedAudio(id) {
                             let mix = e.mix
-                            sources = zip(stems, [mix.polished, mix.voice, mix.rest]).filter { $0.1 > 0.001 }.map { ($0.0.track, $0.0.range, $0.1) }
+                            sources = zip(stems, [mix.voice, mix.rest]).filter { $0.1 > 0.001 }.map { ($0.0.track, $0.0.range, $0.1) }
                             hasher.combine(e)
                         } else {
                             hasher.combine(-3)
@@ -283,7 +283,7 @@ enum CompositionBuilder {
                         }
                         // Held for exactly its own stretch. A plain setVolume isn't kept until the next one: AVFoundation
                         // slides from each to the next, so a clip sharing a composition track with a louder one later
-                        // came out louder (the three sounds of an Audio Enhance made that common).
+                        // came out louder (the three sounds of an Voice Isolation made that common).
                         if end - fo > start + fi {
                             p.setVolumeRamp(fromStartVolume: gain, toEndVolume: gain, timeRange: CMTimeRange(start: start + fi, end: end - fo))
                         }
