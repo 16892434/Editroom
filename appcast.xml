@@ -3,17 +3,15 @@
   <channel>
     <title>Editroom</title>
     <item>
-      <title>Version 1.2</title>
-      <pubDate>Mon, 30 Nov 2026 21:59:26 +0000</pubDate>
-      <sparkle:version>21</sparkle:version>
-      <sparkle:shortVersionString>1.2</sparkle:shortVersionString>
+      <title>Version 1.2.1</title>
+      <pubDate>Mon, 30 Nov 2026 23:56:54 +0000</pubDate>
+      <sparkle:version>22</sparkle:version>
+      <sparkle:shortVersionString>1.2.1</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-      <link>https://github.com/robbietilton/Editroom/releases/tag/v1.2</link>
-      <changes><![CDATA[Transform animation: animate X and Y position (pan/dolly) with Smooth or Linear curves and MCP support (#15), plus From/To fields and axis-locked dots across Speed, Scale, X, and Y.
-Faster playback & live editing: instant play/pause, smoother 4K HDR and multi-track moves, instant mute/solo/volume, and background autosave.
-Sticky trim: highlights the blocking clip edge in red when another track stops a trim.
-Fixes: viewer flicker while trimming during playback, V2 color grades bleeding onto lower tracks, Reset on focused Inspector fields, and frame extraction hangs (#28).]]></changes>
-      <enclosure url="https://github.com/robbietilton/Editroom/releases/download/v1.2/Editroom.dmg" sparkle:edSignature="3FY5KWyHfDzewvoy3I09OLgISiulk4ZKf2wLeWB2hrTIbzwA9eouWpVe/Y+lJnPTyGl3JAzFmYgkAp5NIF04Dg==" length="13523516" type="application/octet-stream"/>
+      <link>https://github.com/robbietilton/Editroom/releases/tag/v1.2.1</link>
+      <changes><![CDATA[Opt-in FCPXML 1.10 timeline export for Final Cut Pro and DaVinci Resolve (enable in Settings › General › Export)
+Fixed brief audio dropouts when moving clips vertically between tracks or creating/undoing tracks during live playback]]></changes>
+      <enclosure url="https://github.com/robbietilton/Editroom/releases/download/v1.2.1/Editroom.dmg" sparkle:edSignature="7k9Em5jcF5IBvD/Lbmt4e0DFD+wgyR/3K39+orAi0OxQgy4QogEitEFS0fy6p5Q2L5S7hRdQRGWyied9TWa1Dw==" length="13606445" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>
