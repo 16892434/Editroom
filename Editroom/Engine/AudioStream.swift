@@ -56,8 +56,10 @@ final class AudioStream: @unchecked Sendable {
         /// Extra linear boost above 0 dB (> 1.0), applied to float PCM buffers before enqueuing.
         var boost: Float = 1
         var feed: Feed?
-        /// Where the queued sound ends, in render and timeline time.
+        /// Where the last non-silent queued sound ends on `renderer`, in render and timeline time.
         var queuedEnd: (render: CMTime, media: CMTime)?
+        /// How far ahead `feed` has been pumped (including skipped silent gap buffers).
+        var readEnd: (render: CMTime, media: CMTime)?
         /// Read but not yet queued: sound further ahead than `ahead` (after a silence), held back so an
         /// edit made meanwhile still reaches it.
         var held: (buffer: CMSampleBuffer, render: CMTime, media: CMTime, length: CMTime)?
@@ -170,6 +172,7 @@ final class AudioStream: @unchecked Sendable {
             guard let renderer = note.object as? AVSampleBufferAudioRenderer else { return }
             self?.queue.async {
                 guard let self, self.playing, let lane = self.lanes.values.first(where: { $0.renderer === renderer }) else { return }
+                lane.queuedEnd = nil
                 self.updateLatency()
                 self.join(lane)
             }
@@ -282,6 +285,7 @@ final class AudioStream: @unchecked Sendable {
                     lane.feed?.reader.cancelReading()
                     lane.feed = nil
                     lane.held = nil
+                    lane.readEnd = nil
                 }
             } else {
                 for lane in emptying { self.silence(lane) }
@@ -308,6 +312,7 @@ final class AudioStream: @unchecked Sendable {
         lane.feed = nil
         lane.held = nil
         lane.queuedEnd = nil
+        lane.readEnd = nil
         lane.renderer.flush()
     }
 
@@ -368,7 +373,8 @@ final class AudioStream: @unchecked Sendable {
             }
             for lane in self.lanes.values {
                 lane.held = nil
-                lane.queuedEnd = lane.tracks.isEmpty ? nil : (start, start)
+                lane.queuedEnd = nil
+                lane.readEnd = lane.tracks.isEmpty ? nil : (start, start)
                 lane.feed = self.makeFeed(lane, from: start, offset: .zero)
             }
             self.pump()
@@ -405,6 +411,7 @@ final class AudioStream: @unchecked Sendable {
                 lane.held = nil
                 lane.renderer.flush()
                 lane.queuedEnd = nil
+                lane.readEnd = nil
             }
             self.stretches = []
             self.syncLock.withLock {
@@ -458,7 +465,7 @@ final class AudioStream: @unchecked Sendable {
             join(lane, pumpNow: pumpNow)
             return
         }
-        lane.queuedEnd = end
+        lane.readEnd = end
         lane.feed = makeFeed(lane, from: end.media, offset: end.render - end.media)
         if pumpNow { pump() }
     }
@@ -471,7 +478,7 @@ final class AudioStream: @unchecked Sendable {
         let media = at - stretch.offset
         lane.feed?.reader.cancelReading()
         lane.held = nil
-        lane.queuedEnd = (at, media)
+        lane.readEnd = (at, media)
         lane.feed = makeFeed(lane, from: media, offset: stretch.offset)
         if pumpNow { pump() }
     }
@@ -529,19 +536,26 @@ final class AudioStream: @unchecked Sendable {
                 lane.renderer = AVSampleBufferAudioRenderer()
                 lane.renderer.volume = volume
                 synchronizer.addRenderer(lane.renderer)
+                lane.queuedEnd = nil
                 join(lane)
                 continue
             }
             while lane.renderer.isReadyForMoreMediaData {
                 if let h = lane.held {
                     guard h.render < limit else { break }
-                    if abs(lane.boost - 1) > 1e-4 { Self.applyBoost(lane.boost, to: h.buffer) }
-                    lane.renderer.enqueue(h.buffer)
-                    lane.queuedEnd = (h.render + h.length, h.media + h.length)
+                    let nextEnd = (h.render + h.length, h.media + h.length)
+                    // Skip all-zero gap buffers emitted by AVAssetReaderAudioMixOutput across empty timeline
+                    // ranges so an idle track never queues future silence ahead of another track's handoff.
+                    if !Self.isSilent(h.buffer) {
+                        if abs(lane.boost - 1) > 1e-4 { Self.applyBoost(lane.boost, to: h.buffer) }
+                        lane.renderer.enqueue(h.buffer)
+                        lane.queuedEnd = nextEnd
+                    }
+                    lane.readEnd = nextEnd
                     lane.held = nil
                     continue
                 }
-                guard let feed = lane.feed, let end = lane.queuedEnd, end.render < limit else { break }
+                guard let feed = lane.feed, let end = lane.readEnd, end.render < limit else { break }
                 guard let read = feed.output.copyNextSampleBuffer().flatMap({ Self.cut($0, at: feed.until, rate: feed.rate) }) else {
                     // This stretch is done: round the loop, or that's the end of this track's sound.
                     lane.feed = loop.flatMap { makeFeed(lane, from: $0.end, offset: feed.offset) }
@@ -555,6 +569,22 @@ final class AudioStream: @unchecked Sendable {
                 lane.held = (stamped, media + feed.offset, media, length)
             }
         }
+    }
+
+    /// True when every 32-bit float PCM sample in the buffer is exact digital zero (e.g. empty timeline gaps).
+    private static func isSilent(_ buffer: CMSampleBuffer) -> Bool {
+        guard let block = CMSampleBufferGetDataBuffer(buffer) else { return true }
+        var lengthAtOffset = 0, totalLength = 0
+        var ptr: UnsafeMutablePointer<CChar>?
+        guard CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: &lengthAtOffset,
+                                          totalLengthOut: &totalLength, dataPointerOut: &ptr) == kCMBlockBufferNoErr,
+              let base = ptr, lengthAtOffset == totalLength, totalLength >= 4 else { return false }
+        let count = vDSP_Length(totalLength / MemoryLayout<Float>.size)
+        var peak: Float = 0
+        base.withMemoryRebound(to: Float.self, capacity: Int(count)) { floats in
+            vDSP_maxmgv(floats, 1, &peak, count)
+        }
+        return peak == 0
     }
 
     /// Multiplies 32-bit float PCM samples in-place for track boost (> 0 dB) using Accelerate.
