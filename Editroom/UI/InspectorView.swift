@@ -362,7 +362,7 @@ struct InspectorView: View {
         if !audio.isEmpty { audioEnhanceSection(audio) }
     }
 
-    /// Audio Enhance on the picked sound clips that have it: Speech (how polished the voice is) and Background (how
+    /// Audio Enhance on the picked sound clips that have it: Enhance (how polished the voice is) and Background (how
     /// much of everything else stays). The first time, the file's sound is split in the background (a spinner by the
     /// title); after that the sliders and the eye change only the mix, at once.
     @ViewBuilder private func audioEnhanceSection(_ clips: [Clip]) -> some View {
@@ -378,7 +378,8 @@ struct InspectorView: View {
                              accessory: AnyView(CaptionEye(on: e.on) { effect(ids) { $0.audioEnhance?.on.toggle() } }),
                              status: AnyView(EnhanceStatus(media: model.media, files: files))) {
                 Group {
-                    ParamRow(icon: .symbol("waveform"), label: "Speech", value: e.speech, range: 0...100,
+                    // How much the voice is polished (0: only cleaned of everything else).
+                    ParamRow(icon: .symbol("waveform"), label: "Enhance", value: e.speech, range: 0...100,
                              format: { "\(Int($0.rounded()))%" }, onEditing: done,
                              onChange: { v in liveEffect(ids) { $0.audioEnhance?.speech = v.rounded() } },
                              labelWidth: 66)

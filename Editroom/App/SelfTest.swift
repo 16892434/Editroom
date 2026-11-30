@@ -59,6 +59,18 @@ enum SelfTest {
             }
             return
         }
+        // `Editroom --enhance-check <file>`: Audio Enhance's versions of a real recording, measured against it (level and
+        // tone), for tuning by numbers as well as by ear.
+        if let i = args.firstIndex(of: "--enhance-check"), args.count > i + 1 {
+            let file = URL(fileURLWithPath: args[i + 1])
+            // Optional Enhance amount (default 100).
+            let speech = args.count > i + 2 ? Double(args[i + 2]) ?? 100 : 100
+            Task { @MainActor in
+                await enhanceCheck(file, speech: speech)
+                exit(0)
+            }
+            return
+        }
         guard let i = args.firstIndex(of: "--selftest"), args.count > i + 2 else { return }
         let mediaDir = URL(fileURLWithPath: args[i + 1])
         let outDir = URL(fileURLWithPath: args[i + 2])
@@ -66,6 +78,70 @@ enum SelfTest {
             await run(mediaDir: mediaDir, outDir: outDir)
             exit(0)
         }
+    }
+
+    @MainActor
+    static func enhanceCheck(_ file: URL, speech: Double = 100) async {
+        let media = MediaStore()
+        guard let asset = await media.importFile(file) else { return log("ENHANCE CHECK can't import \(file.path)") }
+        let started = Date()
+        await media.prepareEnhancedAudio(asset.id)?.value
+        let stems = AudioEnhancer.stems(for: URL(fileURLWithPath: asset.path))
+        log(String(format: "ENHANCE CHECK made in %.1fs for %.1fs", Date().timeIntervalSince(started), asset.duration))
+        /// Mono samples at 48 kHz from any file with sound.
+        func samples(_ url: URL) async -> [Float] {
+            let a = AVURLAsset(url: url)
+            guard let t = try? await a.loadTracks(withMediaType: .audio).first, let reader = try? AVAssetReader(asset: a) else { return [] }
+            let out = AVAssetReaderTrackOutput(track: t, outputSettings: [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 48000,
+                AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true, AVLinearPCMIsBigEndianKey: false,
+                AVLinearPCMIsNonInterleaved: false])
+            reader.add(out)
+            reader.startReading()
+            var x: [Float] = []
+            while let s = out.copyNextSampleBuffer(), let b = CMSampleBufferGetDataBuffer(s) {
+                let n = CMBlockBufferGetDataLength(b)
+                var d = [Float](repeating: 0, count: n / 4)
+                d.withUnsafeMutableBytes { _ = CMBlockBufferCopyDataBytes(b, atOffset: 0, dataLength: n, destination: $0.baseAddress!) }
+                x += d
+            }
+            return x
+        }
+        func band(_ x: [Float], _ hz: Double) -> Double {
+            let w = 2 * Double.pi * hz / 48000, alpha = sin(w) / (2 * 1.41)
+            let a0 = 1 + alpha, b0 = alpha / a0, b2 = -alpha / a0, a1 = -2 * cos(w) / a0, a2 = (1 - alpha) / a0
+            var x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0, e = 0.0
+            for v in x { let v = Double(v), y = b0 * v + b2 * x2 - a1 * y1 - a2 * y2; x2 = x1; x1 = v; y2 = y1; y1 = y; e += y * y }
+            return 10 * log10(e + 1e-12)
+        }
+        let original = await samples(file)
+        let names = ["voice", "polished", "rest"], urls = [stems.voice, stems.polished, stems.rest]
+        var versions: [[Float]] = []
+        for u in urls { versions.append(await samples(u)) }
+        // Levels from the same sound track the enhancement uses (a phone video can have a second, spatial one).
+        func level(_ x: [Float]) -> Double { 10 * log10(x.reduce(0.0) { $0 + Double($1 * $1) } / Double(max(x.count, 1)) + 1e-12) }
+        let o = level(original)
+        log("ENHANCE CHECK level vs original: " + zip(names, versions).map { String(format: "%@ %+.1f dB", $0, level($1) - o) }.joined(separator: ", "))
+        for hz in [100.0, 150, 300, 800, 3000, 8000] {
+            let o = band(original, hz)
+            log(String(format: "ENHANCE CHECK %5.0f Hz vs original: ", hz) + zip(names, versions).map { String(format: "%@ %+.1f", $0, band($1, hz) - o) }.joined(separator: "  "))
+        }
+        // Through the timeline as it plays and exports: the clip with Audio Enhance on, against off.
+        var p = Project()
+        p.assets = [asset]
+        p.clips = [Clip(trackID: p.audioTracks[0].id, kind: .audio, assetID: asset.id, start: 0, duration: asset.duration)]
+        var settings = ExportSettings()
+        settings.format = .wav
+        let dir = FileManager.default.temporaryDirectory
+        let off = dir.appendingPathComponent("enhance-check-off.wav"), on = dir.appendingPathComponent("enhance-check-on.wav")
+        _ = await export(p, media, settings, to: off)
+        p.clips[0].audioEnhance = AudioEnhance(on: true, speech: speech, background: 10)
+        _ = await export(p, media, settings, to: on)
+        let (a, b) = (await samples(off), await samples(on))
+        log(String(format: "ENHANCE CHECK timeline, on vs off: level %+.1f dB", level(b) - level(a)))
+        for hz in [150.0, 800, 3000, 8000] {
+            log(String(format: "ENHANCE CHECK timeline %5.0f Hz on vs off: %+.1f dB", hz, band(b, hz) - band(a, hz)))
+        }
+        log("ENHANCE CHECK files: \(off.path) \(on.path)")
     }
 
     @MainActor
@@ -415,7 +491,7 @@ enum SelfTest {
             let source = URL(fileURLWithPath: speech.path)
             let length = (try? AVAudioFile(forReading: source)).map { Double($0.length) / $0.processingFormat.sampleRate } ?? 0
             let lengths = stems.all.compactMap { try? AVAudioFile(forReading: $0) }.map { Double($0.length) / $0.processingFormat.sampleRate }
-            let whole = lengths.count == 3 && lengths.allSatisfy { abs($0 - length) < 0.002 }
+            let whole = lengths.count == stems.all.count && lengths.allSatisfy { abs($0 - length) < 0.002 }
             // All three in time with the file: Speech mixes the voice and the polished voice, so any slip is an echo.
             let lags = [stems.voice, stems.polished, stems.rest].map { lag(windows(source, 0.01), windows($0, 0.01)) }
             let behind = lags.map { abs($0) }.max() ?? 99

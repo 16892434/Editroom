@@ -821,7 +821,7 @@ enum MCPTools {
             d["hue_saturation"] = ["on": hs.on, "ranges": ranges] as [String: Any]
         }
         if let lv = c.levels { d["levels"] = ["on": lv.on, "black": lv.black, "white": lv.white, "midtones": (lv.midPoint * 10).rounded() / 10] as [String: Any] }
-        if let e = c.audioEnhance { d["audio_enhance"] = ["on": e.on, "speech": e.speech, "background": e.background] as [String: Any] }
+        if let e = c.audioEnhance { d["audio_enhance"] = ["on": e.on, "enhance": e.speech, "background": e.background] as [String: Any] }
         if let k = c.greenScreen {
             d["green_screen"] = ["on": k.on, "screen": k.blue ? "blue" : "green", "threshold": round3(k.threshold), "feather": round3(k.feather)] as [String: Any]
         }
@@ -913,13 +913,13 @@ extension MCPTools {
             tool("set_in_out", "Set in and out", "The in/out range: what Loop plays and what export can be limited to (range_only).",
                  ["in": num("Timeline seconds."), "out": num("Timeline seconds."), "clear": ["type": "boolean", "description": "Remove the range."]]),
             tool("set_effects", "Hue/saturation, levels, mask, green screen and audio enhance",
-                 "Effects on a video, photo or solid, and Audio Enhance on sound. audio_enhance (a sound clip, or a video's linked sound): like Adobe's Enhance Speech, the voice cleaned of everything else and polished; speech (0...100, how polished, default 50), background (0...100, how much of everything but the voice stays, default 10); it's made in the background the first time. hue_saturation (video and photos): Photoshop's Hue/Saturation, for all colors (range master) or one range of them. levels (video and photos): black and white points, 0...255. mask: a rectangle on the clip's picture (before set_transform moves and scales it, so it goes with it), corners 100 for fully round (a circle when square), a shadow under it; a rounded mask with a shadow plus a smaller scale makes a picture-in-picture. green_screen: takes the green (or blue) screen out of the picture, showing what's on the tracks below. Give an object to add or change one (leave out what shouldn't change); {\"remove\": true} takes it off.",
+                 "Effects on a video, photo or solid, and Audio Enhance on sound. audio_enhance (a sound clip, or a video's linked sound): like Adobe's Enhance Speech, the voice cleaned of everything else and polished; enhance (0...100, how polished, default 50), background (0...100, how much of everything but the voice stays, default 10); it's made in the background the first time. hue_saturation (video and photos): Photoshop's Hue/Saturation, for all colors (range master) or one range of them. levels (video and photos): black and white points, 0...255. mask: a rectangle on the clip's picture (before set_transform moves and scales it, so it goes with it), corners 100 for fully round (a circle when square), a shadow under it; a rounded mask with a shadow plus a smaller scale makes a picture-in-picture. green_screen: takes the green (or blue) screen out of the picture, showing what's on the tracks below. Give an object to add or change one (leave out what shouldn't change); {\"remove\": true} takes it off.",
                  ["clip_id": str("A video, photo or solid clip's id."),
                   "hue_saturation": ["type": "object", "description": "remove (true takes it off), on (boolean), range (master, reds, yellows, greens, cyans, blues or magentas; default master), hue (degrees, -180...180), saturation (-100...100), lightness (-100...100). Each range keeps its own values."],
                   "levels": ["type": "object", "description": "remove (true takes it off), on (boolean), black (0...254: this and darker becomes black), white (1...255: this and brighter becomes white), midtones (on the same 0...255 scale, between black and white: halfway leaves the midtones, nearer black brightens them, nearer white darkens them; it keeps them in proportion if black or white move after). Give black and white first when changing them too."],
                   "mask": ["type": "object", "description": "remove (true takes it off), on (boolean), x and y (its centre, 0...1 from the top left of the frame), width and height (0...1 of the frame), corners (0...100, 100 fully round), feather (soft edge, points for a 1080-pixel-tall frame, 0...200), shadow (0...100, a soft shadow under it; 0 none)."],
                   "green_screen": ["type": "object", "description": "remove (true takes it off), on (boolean), screen (green or blue), threshold (0...100, how much goes; default 40), feather (0...100, how soft the edge; default 10)."],
-                  "audio_enhance": ["type": "object", "description": "remove (true takes it off), on (boolean), speech (0...100), background (0...100)."]],
+                  "audio_enhance": ["type": "object", "description": "remove (true takes it off), on (boolean), enhance (0...100), background (0...100)."]],
                  required: ["clip_id"]),
             tool("set_transform", "Position, scale and zoom", "Moves and scales a video, photo or solid in the frame, for reframing (keeping a subject in a vertical crop, a picture-in-picture). With zoom, it animates over the clip between the full frame and this scale and framing: pushing in on a moment, or following the action in a screen recording. A title's place is set with set_title_style.",
                  ["clip_id": str("A clip's id."), "scale": num("1 fits the frame; 2 is twice as big (0.05...10). With zoom, how far in it goes (default 2)."),
@@ -1170,7 +1170,7 @@ extension MCPTools {
                     if removes(args["audio_enhance"]) { e = nil } else if let o = args["audio_enhance"] as? [String: Any] {
                         var v = e ?? AudioEnhance()
                         v.on = o["on"] as? Bool ?? true
-                        if let x = double(o["speech"]) { v.speech = x.clamped(to: 0...100) }
+                        if let x = double(o["enhance"] ?? o["speech"]) { v.speech = x.clamped(to: 0...100) }
                         if let x = double(o["background"]) { v.background = x.clamped(to: 0...100) }
                         e = v
                     }

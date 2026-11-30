@@ -27,7 +27,7 @@ enum AudioEnhancer {
 
     /// Named from the file (as reversed sound is), and the recipe's version, so a better recipe makes them again.
     static func stems(for source: URL) -> Stems {
-        let name = ReverseAudio.cacheName(for: source) + "-e4"
+        let name = ReverseAudio.cacheName(for: source) + "-e26"
         return Stems(voice: folder.appendingPathComponent(name + "-voice.wav"),
                      polished: folder.appendingPathComponent(name + "-polished.wav"),
                      rest: folder.appendingPathComponent(name + "-rest.wav"))
@@ -64,29 +64,48 @@ enum AudioEnhancer {
         let unaligned = scratch.appendingPathComponent("voice-unaligned.caf")
         try run(original, to: unaligned, through: [isolation()]) { progress(0.1 + 0.4 * $0) }
         try check()
-        try shift(unaligned, by: try offset(of: unaligned, against: original), to: voice)
+        let isolated = scratch.appendingPathComponent("voice-isolated.caf")
+        try shift(unaligned, by: try offset(of: unaligned, against: original), to: isolated)
         try check()
-        // 3. Everything else, and how the voice's tone sits against a studio voice's.
-        let bands = try subtract(original, minus: voice, to: rest)
+        // 3. Everything else (the original less the voice exactly as it came out), and how the voice's tone sits against
+        // a studio voice's.
+        let bands = try subtract(original, minus: isolated, to: rest)
         try check()
         progress(0.55)
         // 4. The voice polished: low cut, tone matched, compressed, room tail eased down.
-        guard let level = LoudnessMeter.measure(AVURLAsset(url: voice), mix: nil)?.lufs else {
+        guard let level = LoudnessMeter.measure(AVURLAsset(url: isolated), mix: nil)?.lufs else {
             // No voice in it to speak of: the voice and polished stems are the same silence.
-            try fm.copyItem(at: voice, to: polished)
+            try fm.copyItem(at: isolated, to: voice)
+            try fm.copyItem(at: isolated, to: polished)
             return try finish(voice: voice, polished: polished, rest: rest, to: stems)
         }
-        // Lined up with the voice again afterwards: these units' delay isn't what they say either (about 90 ms), and the
-        // two are mixed by Speech, so the least slip would be heard as an echo.
+        // Every version of the voice as loud as the original was, so turning the effect on or off is a fair comparison
+        // (taking the noise out leaves the voice a few dB quieter, which sounds like less, not better).
+        let target = LoudnessMeter.measure(AVURLAsset(url: original), mix: nil)?.lufs ?? level
+        let leveled = scratch.appendingPathComponent("voice-leveled.caf")
+        try scale(isolated, by: target - level, to: leveled)
+        try check()
+        // The air the isolation leaves out (it keeps little above about 11 kHz), from the recording itself, while the
+        // voice speaks: crisp like the original (and Adobe's), with no hiss brought back between words. On the plain voice
+        // too, so a low Enhance isn't dull.
+        try addAir(to: leveled, from: original, while: isolated, level: level, to: voice)
+        try check()
+        // The polish, made from the plain voice before its air (as it always was): EQ and light compression, lined up with
+        // it again afterwards (these units' delay isn't what they say either, about 90 ms, and the two are mixed by
+        // Enhance, so the least slip would be heard as an echo), then the air added.
         let late = scratch.appendingPathComponent("rough-unaligned.caf")
-        try run(voice, to: late, through: [equalizer(bands), dynamics(level)]) { progress(0.55 + 0.3 * $0) }
+        try run(leveled, to: late, through: [equalizer(bands), dynamics(level)]) { progress(0.6 + 0.25 * $0) }
         try check()
-        try shift(late, by: try offset(of: late, against: voice), to: rough)
+        let lined = scratch.appendingPathComponent("rough-lined.caf")
+        try shift(late, by: try offset(of: late, against: leveled), to: lined)
         try check()
-        // 5. As loud as the voice was, so moving Speech doesn't change the level, never clipping.
+        try addAir(to: lined, from: original, while: isolated, level: level, to: rough)
+        try check()
+        // 5. As loud as the original, so moving Speech doesn't change the level, never clipping.
         let polishedLevel = LoudnessMeter.measure(AVURLAsset(url: rough), mix: nil)?.lufs ?? level
-        try scale(rough, by: level - polishedLevel, to: polished)
-        progress(0.97)
+        try scale(rough, by: target - polishedLevel, to: polished)
+        progress(0.9)
+        progress(0.98)
         try finish(voice: voice, polished: polished, rest: rest, to: stems)
         progress(1)
     }
@@ -246,8 +265,15 @@ enum AudioEnhancer {
             }
             return out
         }
-        let orig = try mono(a, from: start, count: span)
-        let shifted = try mono(b, from: start - reach, count: span + 2 * reach)
+        // The detail (differenced twice, which weights the highs): the low end's broad peak would let the lag be a few
+        // samples out, and a few samples between the plain and polished voices, mixed by Enhance, cancel the highs.
+        func detail(_ x: [Float]) -> [Float] {
+            var d = x
+            for _ in 0..<2 { for i in stride(from: d.count - 1, to: 0, by: -1) { d[i] -= d[i - 1] }; d[0] = 0 }
+            return d
+        }
+        let orig = detail(try mono(a, from: start, count: span))
+        let shifted = detail(try mono(b, from: start - reach, count: span + 2 * reach))
         var result = [Float](repeating: 0, count: 2 * reach + 1)
         vDSP_conv(shifted, 1, orig, 1, &result, 1, vDSP_Length(result.count), vDSP_Length(span))
         var best: Float = 0
@@ -278,6 +304,45 @@ enum AudioEnhancer {
         }
         if written < total, let o = out { try writeSilence(Int(total - written), to: o) }
         out = nil
+    }
+
+    /// The power above 10.5 kHz while the voice is quiet (the recording's hiss up there): the average over the quietest
+    /// 15% of the voice's 50 ms stretches, however quiet those are. Without real pauses that's quiet speech, which only
+    /// makes the estimate high, so less air goes in, never hiss.
+    private static func airInPauses(_ original: URL, while voice: URL, level: Double) throws -> Double {
+        let o = try AVAudioFile(forReading: original), v = try AVAudioFile(forReading: voice)
+        let n: AVAudioFrameCount = 1 << 14
+        let bo = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: n)!, bv = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: n)!
+        let w = 2 * Double.pi * 10500 / rate, alpha = sin(w) / (2 * 0.7071), a0 = 1 + alpha
+        let b0 = (1 + cos(w)) / 2 / a0, b1 = -(1 + cos(w)) / a0, b2 = b0, a1 = -2 * cos(w) / a0, a2 = (1 - alpha) / a0
+        var z = [Double](repeating: 0, count: 8)
+        let window = Int(rate * 0.05)
+        var stretches: [(voice: Double, air: Double)] = []
+        var voicePower = 0.0, airPower = 0.0, filled = 0
+        while o.framePosition < o.length {
+            try o.read(into: bo, frameCount: n)
+            try v.read(into: bv, frameCount: bo.frameLength)
+            let m = Int(min(bo.frameLength, bv.frameLength))
+            if m == 0 { break }
+            for i in 0..<m {
+                let x = Double(bo.floatChannelData![0][i] + bo.floatChannelData![1][i]) * 0.5
+                let y1 = b0 * x + b1 * z[0] + b2 * z[1] - a1 * z[2] - a2 * z[3]
+                z[1] = z[0]; z[0] = x; z[3] = z[2]; z[2] = y1
+                let y = b0 * y1 + b1 * z[4] + b2 * z[5] - a1 * z[6] - a2 * z[7]
+                z[5] = z[4]; z[4] = y1; z[7] = z[6]; z[6] = y
+                let s = Double(bv.floatChannelData![0][i] + bv.floatChannelData![1][i]) * 0.5
+                voicePower += s * s
+                airPower += y * y
+                filled += 1
+                if filled == window {
+                    stretches.append((voicePower / Double(window), airPower / Double(window)))
+                    voicePower = 0; airPower = 0; filled = 0
+                }
+            }
+        }
+        guard !stretches.isEmpty else { return 1e-12 }
+        let quietest = stretches.sorted { $0.voice < $1.voice }.prefix(max(1, stretches.count * 15 / 100))
+        return quietest.map(\.air).reduce(0, +) / Double(quietest.count)
     }
 
     /// The analysis bands, octaves centred here (Hz).
@@ -348,22 +413,87 @@ enum AudioEnhancer {
         return unit
     }
 
-    /// A low cut at 80 Hz, then the voice's bands moved toward a studio voice's: half the difference, ±4 dB at most.
+    /// The polish's shape at Enhance 100%: rumble and boom cut below about 100 Hz, and broad lifts through the voice's
+    /// body (500 Hz), clarity (1.4 kHz), presence (3.2 kHz) and highs. A voice that's already bright (measured against a
+    /// studio voice) gets less of the top, never more. (Pushed further, or rebuilt as boosts added onto the voice, it
+    /// sounded worse: telephone-like, or simply not as good.)
     private static func equalizer(_ voice: [Double]) -> AVAudioUnitEQ {
-        let eq = AVAudioUnitEQ(numberOfBands: 1 + bandCentres.count)
-        let cut = eq.bands[0]
-        cut.filterType = .highPass
-        cut.frequency = 80
-        cut.bypass = false
-        for (k, centre) in bandCentres.enumerated() {
-            let band = eq.bands[k + 1]
-            band.filterType = k == 0 ? .lowShelf : k == bandCentres.count - 1 ? .highShelf : .parametric
-            band.frequency = Float(centre)
-            band.bandwidth = 1
-            band.gain = Float(max(-4, min(4, (studioVoice[k] - voice[k]) * 0.5)))
+        let eq = AVAudioUnitEQ(numberOfBands: 6)
+        let shape: [(AVAudioUnitEQFilterType, Float, Float, Float)] = [
+            (.highPass, 100, 0.7, 0),
+            (.parametric, 500, 1.0, 2.5),
+            (.parametric, 1400, 1.2, 5.5),
+            (.parametric, 3200, 1.0, 4),
+            (.highShelf, 7000, 1.0, 4),
+        ]
+        for (band, s) in zip(eq.bands, shape) {
+            band.filterType = s.0
+            band.frequency = s.1
+            band.bandwidth = s.2
+            band.gain = s.3
             band.bypass = false
         }
+        // Already bright: the top eased back by up to 3 dB, a quarter of how much brighter than a studio voice it is.
+        let bright = zip(studioVoice, voice).enumerated().filter { bandCentres[$0.offset] >= 2000 }.map { $0.element.1 - $0.element.0 }
+        let ease = max(0, min(3, (bright.reduce(0, +) / Double(max(bright.count, 1))) * 0.25))
+        let tame = eq.bands[5]
+        tame.filterType = .highShelf
+        tame.frequency = 4000
+        tame.bandwidth = 1
+        tame.gain = Float(-ease)
+        tame.bypass = ease < 0.1
         return eq
+    }
+
+    /// `polished` with the recording's own air (above about 10.5 kHz) added while the voice speaks: the gate follows the
+    /// isolated voice, opening over about 10 dB from 25 dB under its usual level, so hiss in the pauses stays out. Only
+    /// what's above the recording's own hiss up there is added: the hiss is measured in the pauses first, and where the
+    /// air isn't clearly louder than it (a hissy recording), little or none goes in.
+    private static func addAir(to polished: URL, from original: URL, while voice: URL, level: Double, to output: URL) throws {
+        let hiss = try airInPauses(original, while: voice, level: level)
+        let p = try AVAudioFile(forReading: polished), o = try AVAudioFile(forReading: original), v = try AVAudioFile(forReading: voice)
+        var out: AVAudioFile? = try AVAudioFile(forWriting: output, settings: format.settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+        let n: AVAudioFrameCount = 1 << 14
+        let bp = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: n)!, bo = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: n)!
+        let bv = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: n)!
+        // A steep high-pass (two RBJ biquads, 10.5 kHz), kept per channel.
+        let w = 2 * Double.pi * 10500 / rate, alpha = sin(w) / (2 * 0.7071), a0 = 1 + alpha
+        let b0 = (1 + cos(w)) / 2 / a0, b1 = -(1 + cos(w)) / a0, b2 = b0, a1 = -2 * cos(w) / a0, a2 = (1 - alpha) / a0
+        var z = [[Double]](repeating: [0, 0, 0, 0], count: 4)
+        func hp(_ x: Double, _ k: Int) -> Double {
+            let y = b0 * x + b1 * z[k][0] + b2 * z[k][1] - a1 * z[k][2] - a2 * z[k][3]
+            z[k] = [x, z[k][0], y, z[k][2]]
+            return y
+        }
+        let attack = exp(-1 / (0.005 * rate)), release = exp(-1 / (0.08 * rate))
+        let floor = level - 25
+        var follow = 0.0
+        // The air's own loudness, followed over about 50 ms, against the hiss's.
+        let smooth = exp(-1 / (0.05 * rate))
+        var airPower = 0.0
+        while p.framePosition < p.length {
+            try p.read(into: bp, frameCount: n)
+            try o.read(into: bo, frameCount: bp.frameLength)
+            try v.read(into: bv, frameCount: bp.frameLength)
+            let frames = Int(min(bp.frameLength, bo.frameLength, bv.frameLength))
+            if frames == 0 { break }
+            bp.frameLength = AVAudioFrameCount(frames)
+            for i in 0..<frames {
+                let speak = Double(max(abs(bv.floatChannelData![0][i]), abs(bv.floatChannelData![1][i])))
+                follow = speak > follow ? speak + (follow - speak) * attack : speak + (follow - speak) * release
+                let db = 20 * log10(follow + 1e-9)
+                let gate = min(1, max(0, (db - floor) / 10))
+                let airL = hp(hp(Double(bo.floatChannelData![0][i]), 0), 2), airR = hp(hp(Double(bo.floatChannelData![1][i]), 1), 3)
+                airPower = (airL * airL + airR * airR) / 2 + (airPower - (airL * airL + airR * airR) / 2) * smooth
+                // Kept as much as it's above the hiss: none at the hiss's level, all of it at 4 times its power.
+                let clean = min(1, max(0, (airPower / max(hiss, 1e-14) - 1) / 3))
+                let open = Float(gate * clean)
+                bp.floatChannelData![0][i] += Float(airL) * open
+                bp.floatChannelData![1][i] += Float(airR) * open
+            }
+            try out?.write(from: bp)
+        }
+        out = nil
     }
 
     /// Words evened out (compressed above the voice's usual level), and the quiet room tail between them eased down.
@@ -373,8 +503,10 @@ enum AudioEnhancer {
             componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0))
         let au = unit.audioUnit
         func set(_ p: Int, _ v: Double) { AudioUnitSetParameter(au, AudioUnitParameterID(p), kAudioUnitScope_Global, 0, AudioUnitParameterValue(v), 0) }
-        set(Int(kDynamicsProcessorParam_Threshold), max(-40, min(0, lufs + 4)))
-        set(Int(kDynamicsProcessorParam_HeadRoom), 8)
+        // Light (it keeps the voice's own life): only the loudest words, gently; the room between words eased down. Pushed
+        // harder (denser, a deeper gate) the words' edges turned crunchy.
+        set(Int(kDynamicsProcessorParam_Threshold), max(-40, min(0, lufs + 6)))
+        set(Int(kDynamicsProcessorParam_HeadRoom), 10)
         set(Int(kDynamicsProcessorParam_ExpansionRatio), 2)
         set(Int(kDynamicsProcessorParam_ExpansionThreshold), max(-80, lufs - 24))
         set(Int(kDynamicsProcessorParam_AttackTime), 0.004)

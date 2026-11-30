@@ -370,8 +370,9 @@ struct LevelsAdjust: Codable, Hashable {
     }
 }
 
-/// Audio Enhance, as Adobe's Enhance Speech: the voice cleaned of everything else and polished. `speech` (0-100) is how
-/// polished (0 just cleaned, 100 the whole polish), `background` (0-100) how much of everything else is kept.
+/// Audio Enhance, as Adobe's Enhance Speech: the voice cleaned of everything else and polished. `speech` (0-100, shown as
+/// Enhance) is how polished (0 just cleaned, 100 the whole polish), `background` (0-100) how much of everything else is
+/// kept.
 struct AudioEnhance: Codable, Hashable {
     var on = true
     var speech = 50.0
