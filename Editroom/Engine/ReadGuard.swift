@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreImage
 import os
 
 /// Coordinates background media indexing (scrub caches, scene tags, analysis, transcripts) so they yield
@@ -103,4 +104,121 @@ final class StallGuard: @unchecked Sendable {
     }
 
     deinit { timer?.cancel() }
+}
+
+/// Decodes sampled frames from a video using `AVAssetReader` + `BlockingWork` + `StallGuard` instead of
+/// `AVAssetImageGenerator.images(for:)`, which can hang indefinitely in CoreMedia's seek path on some
+/// macOS / Apple-Silicon combinations (issue #28). Tightly spaced timestamps decode in one sequential
+/// pass; widely spaced timestamps (long files) use short targeted reads so only the needed frames decode.
+enum VideoFrameSampler {
+    private static let videoSpace: CGColorSpace = {
+        let tags = [
+            kCVImageBufferColorPrimariesKey: kCVImageBufferColorPrimaries_ITU_R_709_2,
+            kCVImageBufferTransferFunctionKey: kCVImageBufferTransferFunction_ITU_R_709_2,
+            kCVImageBufferYCbCrMatrixKey: kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+        ] as CFDictionary
+        return CVImageBufferCreateColorSpaceFromAttachments(tags)?.takeRetainedValue()
+            ?? CGColorSpace(name: CGColorSpace.itur_709)!
+    }()
+
+    /// Returns `(requestedTime, cgImage)` pairs in ascending time order for `times`.
+    static func frames(in url: URL, at times: [Double], maxSize: CGSize,
+                       stallTimeout: Double = 10) async -> [(time: Double, image: CGImage)] {
+        let sorted = times.filter { $0.isFinite && $0 >= 0 }.sorted()
+        guard !sorted.isEmpty else { return [] }
+        let asset = AVURLAsset(url: url)
+        guard let track = try? await asset.loadTracks(withMediaType: .video).first,
+              let transform = try? await track.load(.preferredTransform),
+              let trackRange = try? await track.load(.timeRange) else { return [] }
+        let orientation = MediaStore.orientation(for: transform)
+        let color = SourceColor.of(track)
+
+        // Group adjacent timestamps within 3s into a single sequential reader pass; wider gaps use
+        // targeted short reads so sampling a 1-hour movie never decodes the whole file.
+        var runs: [[Double]] = []
+        for t in sorted {
+            if let last = runs.last?.last, t - last <= 3.0 {
+                runs[runs.count - 1].append(t)
+            } else {
+                runs.append([t])
+            }
+        }
+
+        return await BlockingWork.run {
+            var out: [(time: Double, image: CGImage)] = []
+            out.reserveCapacity(sorted.count)
+            let trackStart = max(0, trackRange.start.seconds)
+            let trackEnd = max(trackStart, trackRange.end.seconds)
+            var settings: [String: Any] = [
+                kCVPixelBufferPixelFormatTypeKey as String: color.isStandard
+                    ? kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+                    : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
+                kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
+                kCVPixelBufferMetalCompatibilityKey as String: true,
+            ]
+            settings.merge(color.readSettings) { $1 }
+
+            func makeCGImage(_ buffer: CVPixelBuffer) -> CGImage? {
+                autoreleasepool {
+                    var image = CIImage(cvPixelBuffer: buffer)
+                    if orientation != .up { image = image.oriented(orientation) }
+                    let e = image.extent
+                    guard e.width > 0, e.height > 0 else { return nil }
+                    let s = min(1, maxSize.width / e.width, maxSize.height / e.height)
+                    var xf = CGAffineTransform(translationX: -e.minX, y: -e.minY)
+                    if s < 1 { xf = xf.concatenating(CGAffineTransform(scaleX: s, y: s)) }
+                    image = image.transformed(by: xf)
+                    image = color.toRec709(image)
+                    let rect = CGRect(x: 0, y: 0, width: max(1, (e.width * s).rounded()), height: max(1, (e.height * s).rounded()))
+                    return TimelineCompositor.context.createCGImage(image, from: rect, format: .RGBA8, colorSpace: Self.videoSpace)
+                }
+            }
+
+            for run in runs {
+                guard let first = run.first, let last = run.last else { continue }
+                guard let reader = try? AVAssetReader(asset: asset) else { continue }
+                let output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
+                output.alwaysCopiesSampleData = false
+                guard reader.canAdd(output) else { continue }
+                reader.add(output)
+                let startSec = max(trackStart, min(first, max(trackStart, trackEnd - 1.0 / 30.0)))
+                let durSec = run.count == 1 ? min(3.0, max(0.5, trackEnd - startSec + 0.5)) : max(0.5, (last - startSec) + 1.5)
+                reader.timeRange = CMTimeRange(start: CMTime(seconds: startSec, preferredTimescale: 60000),
+                                               duration: CMTime(seconds: durSec, preferredTimescale: 60000))
+                guard reader.startReading() else { continue }
+                let stall = StallGuard(reader, after: stallTimeout)
+                defer {
+                    stall.stop()
+                    reader.cancelReading()
+                }
+
+                var idx = 0
+                var lastBuf: CVPixelBuffer?
+                while idx < run.count, let sample = output.copyNextSampleBuffer() {
+                    stall.tick()
+                    guard let buf = CMSampleBufferGetImageBuffer(sample) else { continue }
+                    let pts = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+                    lastBuf = buf
+                    guard pts.isFinite else { continue }
+                    if pts >= run[idx] - 0.02 {
+                        guard let cg = makeCGImage(buf) else {
+                            while idx < run.count && pts >= run[idx] - 0.02 { idx += 1 }
+                            continue
+                        }
+                        while idx < run.count && pts >= run[idx] - 0.02 {
+                            out.append((run[idx], cg))
+                            idx += 1
+                        }
+                    }
+                }
+                if idx < run.count, let buf = lastBuf, let cg = makeCGImage(buf) {
+                    while idx < run.count {
+                        out.append((run[idx], cg))
+                        idx += 1
+                    }
+                }
+            }
+            return out
+        }
+    }
 }

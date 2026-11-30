@@ -102,31 +102,25 @@ enum MediaAnalyzer {
         if let item = try? await asset.load(.creationDate) { created = try? await item.load(.dateValue) }
         if created == nil { created = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.creationDate] as? Date }
 
-        let gen = AVAssetImageGenerator(asset: asset)
-        gen.appliesPreferredTrackTransform = true
-        gen.maximumSize = CGSize(width: 320, height: 320)
-        // Near enough is fine, and much quicker: frames close to the asked-for time decode fastest.
-        let tolerance = CMTime(seconds: 0.12, preferredTimescale: 600)
-        gen.requestedTimeToleranceBefore = tolerance
-        gen.requestedTimeToleranceAfter = tolerance
-
         let step = max(0.25, duration / 60)
-        let times = stride(from: step / 2, to: duration - 0.04, by: step).map { CMTime(seconds: $0, preferredTimescale: 600) }
-        var measure = FrameMeasure()
-        var samples: [ClipAnalysis.Sample] = []
-        for await result in gen.images(for: times) {
-            guard let img = try? result.image else { continue }
-            let t = result.requestedTime.seconds
-            guard var s = measure.sample(img, time: t) else { continue }
-            // Faces on every other frame, the slower aesthetics check about once a second.
-            if samples.count % 2 == 0 { s.faces = faces(img) } else { s.faces = samples.last?.faces ?? 0 }
-            if samples.count % max(1, Int((1 / step).rounded())) == 0 {
-                (s.aesthetic, s.utility) = aesthetics(img)
-            } else {
-                s.aesthetic = samples.last?.aesthetic
-                s.utility = samples.last?.utility
+        let times = Array(stride(from: step / 2, to: duration - 0.04, by: step))
+        let frames = await VideoFrameSampler.frames(in: url, at: times, maxSize: CGSize(width: 320, height: 320))
+        let samples = await BlockingWork.run {
+            var measure = FrameMeasure()
+            var out: [ClipAnalysis.Sample] = []
+            for (t, img) in frames {
+                guard var s = measure.sample(img, time: t) else { continue }
+                // Faces on every other frame, the slower aesthetics check about once a second.
+                if out.count % 2 == 0 { s.faces = faces(img) } else { s.faces = out.last?.faces ?? 0 }
+                if out.count % max(1, Int((1 / step).rounded())) == 0 {
+                    (s.aesthetic, s.utility) = aesthetics(img)
+                } else {
+                    s.aesthetic = out.last?.aesthetic
+                    s.utility = out.last?.utility
+                }
+                out.append(s)
             }
-            samples.append(s)
+            return out
         }
         guard !samples.isEmpty else { return nil }
         return ClipAnalysis(duration: duration, created: created, samples: samples)

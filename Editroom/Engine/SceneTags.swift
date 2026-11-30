@@ -291,29 +291,23 @@ final class SceneTagStore: ObservableObject {
     nonisolated static let sure = 0.35
 
     nonisolated static func seeVideo(_ url: URL, duration: Double) async -> SceneTags? {
-        let asset = AVURLAsset(url: url)
-        let gen = AVAssetImageGenerator(asset: asset)
-        gen.appliesPreferredTrackTransform = true
-        gen.maximumSize = CGSize(width: 640, height: 640)
         let n = min(20, max(8, Int(duration.rounded())))
-        var seen: [(Double, [(String, Double)])] = []
-        for i in 0..<n {
-            let t = duration * (Double(i) + 0.5) / Double(n)
-            guard let image = try? await gen.image(at: CMTime(seconds: t, preferredTimescale: 600)).image else { continue }
-            seen.append((t, classify(image)))
-        }
-        guard !seen.isEmpty else { return nil }
+        let times = (0..<n).map { duration * (Double($0) + 0.5) / Double(n) }
+        let frames = await VideoFrameSampler.frames(in: url, at: times, maxSize: CGSize(width: 640, height: 640))
+        guard !frames.isEmpty else { return nil }
+        let seen = frames.map { ($0.time, classify($0.image)) }
         var tags = gather(seen)
         // What Apple Intelligence sees in a few frames: vehicles, expressions, actions and moods that
         // Vision's fixed labels miss, especially in close-ups ("car", "laughter", "jumping").
-        let picks = Array(Set((0..<min(6, max(2, Int(duration / 3)))).map { i in
-            duration * (Double(i) + 0.5) / Double(min(6, max(2, Int(duration / 3))))
+        let pickCount = min(frames.count, min(6, max(2, Int(duration / 3))))
+        let pickIndices = Array(Set((0..<pickCount).map { i in
+            min(frames.count - 1, Int((Double(i) + 0.5) * Double(frames.count) / Double(pickCount)))
         })).sorted()
         var described: [(Double, [String])] = []
-        for t in picks {
-            guard let image = try? await gen.image(at: CMTime(seconds: t, preferredTimescale: 600)).image,
-                  let words = await describe(image) else { continue }
-            described.append(((t * 100).rounded() / 100, words))
+        for idx in pickIndices {
+            let f = frames[idx]
+            guard let words = await describe(f.image) else { continue }
+            described.append(((f.time * 100).rounded() / 100, words))
         }
         tags.add(described)
         return tags
@@ -342,14 +336,12 @@ final class SceneTagStore: ObservableObject {
 
     /// Every label Vision gives anywhere in a video at 0.2 or more, surest first (for testing).
     nonisolated static func allLabels(_ url: URL, duration: Double) async -> String {
-        let gen = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-        gen.appliesPreferredTrackTransform = true
-        gen.maximumSize = CGSize(width: 640, height: 640)
-        var best: [String: Double] = [:]
         let n = min(20, max(8, Int(duration.rounded())))
-        for i in 0..<n {
-            guard let image = try? await gen.image(at: CMTime(seconds: duration * (Double(i) + 0.5) / Double(n), preferredTimescale: 600)).image else { continue }
-            for (name, c) in classify(image) { best[name] = max(best[name] ?? 0, c) }
+        let times = (0..<n).map { duration * (Double($0) + 0.5) / Double(n) }
+        let frames = await VideoFrameSampler.frames(in: url, at: times, maxSize: CGSize(width: 640, height: 640))
+        var best: [String: Double] = [:]
+        for f in frames {
+            for (name, c) in classify(f.image) { best[name] = max(best[name] ?? 0, c) }
         }
         return best.sorted { $0.value > $1.value }.map { String(format: "%@ %.2f", $0.key, $0.value) }.joined(separator: ", ")
     }

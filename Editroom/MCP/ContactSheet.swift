@@ -24,17 +24,8 @@ enum ContactSheet {
             let n = max(1, min(12, frames))
             wanted = (0..<n).map { (Double($0) + 0.5) * asset.duration / Double(n) }
         }
-        let gen = AVAssetImageGenerator(asset: AVURLAsset(url: asset.url))
-        gen.appliesPreferredTrackTransform = true
-        gen.maximumSize = CGSize(width: 360, height: 360)
-        let tolerance = CMTime(seconds: 0.1, preferredTimescale: 600)
-        gen.requestedTimeToleranceBefore = tolerance
-        gen.requestedTimeToleranceAfter = tolerance
-        var got: [(Double, CGImage)] = []
-        for await result in gen.images(for: wanted.map { CMTime(seconds: $0, preferredTimescale: 600) }) {
-            if let img = try? result.image { got.append((result.requestedTime.seconds, img)) }
-        }
-        got.sort { $0.0 < $1.0 }
+        let sampled = await VideoFrameSampler.frames(in: asset.url, at: wanted, maxSize: CGSize(width: 360, height: 360))
+        let got: [(Double, CGImage)] = sampled.map { ($0.time, $0.image) }
         guard let first = got.first?.1 else { return nil }
 
         // A grid of up to four across, each cell the frame's shape, with its time in the corner.
