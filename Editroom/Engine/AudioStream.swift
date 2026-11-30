@@ -221,20 +221,26 @@ final class AudioStream: @unchecked Sendable {
                 ? tracks.mapValues { LaneConfig(tracks: [], rate: 48000.0, needsSpectral: false, signature: $0.signature) }
                 : tracks
             self.wanted = Set(tracks.keys)
-            // A track gone: its renderer goes, but only once stopped. Adding or taking out a renderer while the
-            // synchronizer plays interrupts every track's sound for a moment, so meanwhile it's just silent.
-            for (id, lane) in self.lanes where tracks[id] == nil {
-                self.silence(lane)
-                guard !self.playing else { continue }
-                self.synchronizer.removeRenderer(lane.renderer, at: .invalid)
-                self.lanes[id] = nil
-            }
-            // Detect vertical track moves while playing: one or more lanes going empty while another lane joins
-            // from empty (or is newly created). Hand off at the emptying lane's exact `queuedEnd` so A1 plays
-            // sample-for-sample up to that boundary and A2 picks up at the exact next sample.
+            // Detect vertical track moves while playing (whether the source or target lane has other clips or is
+            // empty): hand off at the active lane's exact `queuedEnd` so the outgoing lane plays out its queued
+            // audio without flushing and the receiving lane picks up at the exact next sample.
             var emptying: [Lane] = []
             var joining: [Lane] = []
             var updated: [Lane] = []
+            // A track gone: its renderer goes, but only once stopped. Adding or taking out a renderer while the
+            // synchronizer plays interrupts every track's sound for a moment, so meanwhile it's just silent (or
+            // drains out cleanly if another lane is taking over its clip, e.g. undo of a drag to a new track).
+            for (id, lane) in self.lanes where tracks[id] == nil {
+                if self.playing {
+                    let wasEmpty = lane.tracks.isEmpty
+                    lane.tracks = []
+                    if !wasEmpty { emptying.append(lane) } else { self.silence(lane) }
+                } else {
+                    self.silence(lane)
+                    self.synchronizer.removeRenderer(lane.renderer, at: .invalid)
+                    self.lanes[id] = nil
+                }
+            }
             for (id, t) in tracks {
                 if let lane = self.lanes[id] {
                     let wasEmpty = lane.tracks.isEmpty
@@ -262,29 +268,30 @@ final class AudioStream: @unchecked Sendable {
                 }
             }
             let minHandoff = self.synchronizer.currentTime() + self.latency + CMTime(seconds: 0.03, preferredTimescale: 48000)
-            let handoffEnd: (render: CMTime, media: CMTime)? = (!emptying.isEmpty && !joining.isEmpty)
-                ? emptying.compactMap(\.queuedEnd).filter { $0.render > minHandoff }.min(by: { $0.render < $1.render })
+            let hasReceivers = !joining.isEmpty || !updated.isEmpty
+            let emptyingEnd = hasReceivers
+                ? emptying.compactMap(\.queuedEnd).filter { $0.render > minHandoff }.max(by: { $0.render < $1.render })
                 : nil
-            if let end = handoffEnd {
-                // Let emptying lanes play out their already-queued audio up to `end` without flushing, and
-                // start joining lanes at the exact same sample boundary `end`.
+            let donorEnd = (updated.count + joining.count > 1)
+                ? updated.compactMap(\.queuedEnd).filter { $0.render > minHandoff }.max(by: { $0.render < $1.render })
+                : nil
+            if emptyingEnd != nil {
+                // Let emptying lanes play out their already-queued audio without flushing, and preserve
+                // `queuedEnd` so a rapid move back to the same lane never enqueues out-of-order timestamps.
                 for lane in emptying {
                     lane.feed?.reader.cancelReading()
                     lane.feed = nil
                     lane.held = nil
-                    lane.queuedEnd = nil
-                }
-                for lane in joining {
-                    lane.feed?.reader.cancelReading()
-                    lane.held = nil
-                    lane.queuedEnd = end
-                    lane.feed = self.makeFeed(lane, from: end.media, offset: end.render - end.media)
                 }
             } else {
                 for lane in emptying { self.silence(lane) }
-                for lane in joining { self.join(lane) }
             }
-            for lane in updated { self.continueWithNewSound(lane) }
+            for lane in joining {
+                self.continueWithNewSound(lane, minEnd: emptyingEnd, fallbackEnd: donorEnd, minStart: minHandoff, pumpNow: false)
+            }
+            for lane in updated {
+                self.continueWithNewSound(lane, minEnd: emptyingEnd, fallbackEnd: donorEnd, minStart: minHandoff, pumpNow: false)
+            }
             if self.playing && (!joining.isEmpty || !updated.isEmpty) { self.pump() }
         }
     }
@@ -335,7 +342,7 @@ final class AudioStream: @unchecked Sendable {
             let new = span.map { (start: CompositionBuilder.time($0.start), end: CompositionBuilder.time($0.end)) }
             guard new?.start != self.loop?.start || new?.end != self.loop?.end else { return }
             self.loop = new
-            if self.playing { self.lanes.values.forEach(self.continueWithNewSound) }
+            if self.playing { self.lanes.values.forEach { self.continueWithNewSound($0) } }
         }
     }
 
@@ -361,7 +368,7 @@ final class AudioStream: @unchecked Sendable {
             }
             for lane in self.lanes.values {
                 lane.held = nil
-                lane.queuedEnd = (start, start)
+                lane.queuedEnd = lane.tracks.isEmpty ? nil : (start, start)
                 lane.feed = self.makeFeed(lane, from: start, offset: .zero)
             }
             self.pump()
@@ -424,22 +431,41 @@ final class AudioStream: @unchecked Sendable {
     }
 
     /// The sound queued on a lane from here on is read from the current edit (and loop): what's already
-    /// queued plays out, and the new sound follows it exactly.
-    private func continueWithNewSound(_ lane: Lane) {
+    /// queued plays out, and the new sound follows it exactly. When another lane is handing off audio
+    /// (`minEnd` from an emptying lane, or `fallbackEnd` from an active updated lane for an idle receiver),
+    /// the new feed starts at that exact sample boundary so there is zero silent dropout and zero overlap.
+    private func continueWithNewSound(
+        _ lane: Lane,
+        minEnd: (render: CMTime, media: CMTime)? = nil,
+        fallbackEnd: (render: CMTime, media: CMTime)? = nil,
+        minStart: CMTime? = nil,
+        pumpNow: Bool = true
+    ) {
         lane.feed?.reader.cancelReading()
         lane.feed = nil
         lane.held = nil
-        // A lane that has run out (its sound ended) starts again just ahead of what's being heard.
-        guard let end = lane.queuedEnd, end.render > synchronizer.currentTime() + latency + CMTime(seconds: 0.03, preferredTimescale: 48000) else {
-            join(lane)
+        guard !lane.tracks.isEmpty else { return }
+        let floor = minStart ?? (synchronizer.currentTime() + latency + CMTime(seconds: 0.03, preferredTimescale: 48000))
+        let own = lane.queuedEnd.flatMap { $0.render > floor ? $0 : nil }
+        let end: (render: CMTime, media: CMTime)?
+        if let own {
+            end = (minEnd.map { $0.render > own.render ? $0 : own }) ?? own
+        } else {
+            end = minEnd ?? fallbackEnd
+        }
+        // A lane that has run out (its sound ended) and has no handoff boundary starts just ahead of what's heard.
+        guard let end else {
+            join(lane, pumpNow: pumpNow)
             return
         }
+        lane.queuedEnd = end
         lane.feed = makeFeed(lane, from: end.media, offset: end.render - end.media)
-        pump()
+        if pumpNow { pump() }
     }
 
     /// A lane joins in while playing: its sound starts a moment ahead of what's being heard.
-    private func join(_ lane: Lane) {
+    private func join(_ lane: Lane, pumpNow: Bool = true) {
+        guard !lane.tracks.isEmpty else { return }
         let at = synchronizer.currentTime() + latency + CMTime(seconds: 0.1, preferredTimescale: 48000)
         guard let stretch = stretch(at: at) else { return }
         let media = at - stretch.offset
@@ -447,7 +473,7 @@ final class AudioStream: @unchecked Sendable {
         lane.held = nil
         lane.queuedEnd = (at, media)
         lane.feed = makeFeed(lane, from: media, offset: stretch.offset)
-        pump()
+        if pumpNow { pump() }
     }
 
     /// A reader of a lane's sound from timeline time `start`, to the loop's end or the edit's.
