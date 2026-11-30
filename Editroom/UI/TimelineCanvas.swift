@@ -138,6 +138,8 @@ final class TimelineCanvas: NSView {
     private var autoscrollVelocity: CGFloat = 0
     /// Last scrub-cache frame pushed while trimming, so sub-frame mouse moves don't re-decode the same still.
     private var lastTrimPreview: (asset: UUID, index: Int)?
+    /// Clips currently blocking a sticky trim from moving further (value: true = right edge hit, false = left edge hit).
+    private var trimBlockers: [UUID: Bool] = [:]
 
     // MARK: Setup
 
@@ -800,6 +802,7 @@ final class TimelineCanvas: NSView {
             break
         }
         snapLine = nil
+        trimBlockers = [:]
         marquee = nil
         bubble = nil
         scrubReadout = nil
@@ -1052,7 +1055,18 @@ final class TimelineCanvas: NSView {
                 let mid = (ok + bad) / 2
                 if project.fits(result(mid)) { ok = mid } else { bad = mid }
             }
+            // Probe one frame past the stop point so only the immediate blocking clip(s) light up.
+            let step = min(abs(clamped - ok), 1 / max(project.fps, 1))
+            let probe = ok + (clamped < ok ? -step : step)
+            var found = project.trimBlockers(result(probe))
+            if found.isEmpty { found = project.trimBlockers(out) }
+            var blockers: [UUID: Bool] = [:]
+            for b in found { blockers[b.clipID] = b.isRightEdge }
+            if trimBlockers.isEmpty, !blockers.isEmpty { Self.tap() }
+            trimBlockers = blockers
             out = result(ok)
+        } else {
+            trimBlockers = [:]
         }
         overrides = out
         if let g = out[grabbed.id] {
@@ -2026,7 +2040,14 @@ final class TimelineCanvas: NSView {
         }
 
         // Edge affordance
-        if zone == .left || zone == .right {
+        let blockedRight = trimBlockers[c.id]
+        if let rightEdge = blockedRight {
+            ctx.setFillColor(Theme.NS.alert.withAlphaComponent(0.16).cgColor)
+            ctx.fill(r)
+            ctx.setFillColor(Theme.NS.alert.cgColor)
+            let ex = rightEdge ? r.maxX - 3.5 : r.minX
+            ctx.fill(CGRect(x: ex, y: r.minY, width: 3.5, height: r.height))
+        } else if zone == .left || zone == .right {
             ctx.setFillColor(NSColor.white.cgColor)
             let ex = zone == .left ? r.minX : r.maxX - 3.5
             ctx.fill(CGRect(x: ex, y: r.minY, width: 3.5, height: r.height))
@@ -2037,7 +2058,10 @@ final class TimelineCanvas: NSView {
         ctx.saveGState()
         ctx.setAlpha(alpha)
         ctx.addPath(CGPath(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), cornerWidth: radius, cornerHeight: radius, transform: nil))
-        if selected {
+        if blockedRight != nil {
+            ctx.setStrokeColor(Theme.NS.alert.cgColor)
+            ctx.setLineWidth(1.5)
+        } else if selected {
             ctx.setStrokeColor(Theme.NS.selection.cgColor)
             ctx.setLineWidth(1.5)
         } else if hovered {

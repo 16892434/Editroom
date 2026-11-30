@@ -953,6 +953,29 @@ extension Project {
         return true
     }
 
+    /// Stationary clip edges that block `changed` from fitting without overlap (e.g. a detached audio tail
+    /// on A1 stopping a sticky video trim on V1). `isRightEdge` marks which side of the blocking clip is hit.
+    func trimBlockers(_ changed: [UUID: Clip]) -> [(clipID: UUID, isRightEdge: Bool)] {
+        var blockers: [(clipID: UUID, isRightEdge: Bool)] = []
+        var seen = Set<UUID>()
+        let all = clips.map { changed[$0.id] ?? $0 }
+        for (_, group) in Dictionary(grouping: all, by: \.trackID) {
+            let sorted = group.sorted { $0.start < $1.start }
+            for (a, b) in zip(sorted, sorted.dropFirst()) where changed[a.id] != nil || changed[b.id] != nil {
+                guard a.end > b.start + 1e-6 else { continue }
+                if changed[a.id] == nil {
+                    if seen.insert(a.id).inserted { blockers.append((a.id, true)) }
+                } else if changed[b.id] == nil {
+                    if seen.insert(b.id).inserted { blockers.append((b.id, false)) }
+                } else {
+                    if seen.insert(a.id).inserted { blockers.append((a.id, true)) }
+                    if seen.insert(b.id).inserted { blockers.append((b.id, false)) }
+                }
+            }
+        }
+        return blockers
+    }
+
     // MARK: Transitions
 
     /// The clip ending where this one starts, on the same track.
