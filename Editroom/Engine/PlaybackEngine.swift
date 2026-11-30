@@ -744,6 +744,24 @@ final class PlaybackEngine {
     /// Pulls the newest decoded frame, if one arrived since the last call.
     func pullFrame() -> CVPixelBuffer? {
         if let at = swapAt, CACurrentMediaTime() >= at { swapToSpare() }
+        if stillShowing {
+            // While a trim/hover still is held up, keep draining the live player quietly in the background
+            // so `lastPlayerFrame`, `shownTime`, and loop/retiring state stay fresh for an instant return
+            // on release — never flash a live playback frame over the still.
+            if let output = videoOutput, take(from: output, display: false) != nil {
+                lastTaken = CACurrentMediaTime()
+                retire()
+            } else if let r = retiring {
+                if CACurrentMediaTime() > r.until || !isPlaying { retire() }
+                else if let o = r.output { _ = take(from: o, display: false) }
+            }
+            if let ready = scrubReady {
+                scrubReady = nil
+                lastFrame = ready.buffer
+                return ready.buffer
+            }
+            return nil
+        }
         if let ready = scrubReady {
             scrubReady = nil
             lastFrame = ready.buffer
@@ -752,6 +770,11 @@ final class PlaybackEngine {
         }
         if restorePlayerFrame {
             restorePlayerFrame = false
+            if isPlaying, let output = videoOutput, let live = take(from: output) {
+                lastTaken = CACurrentMediaTime()
+                retire()
+                return live
+            }
             if let back = lastPlayerFrame {
                 lastFrame = back
                 return back
@@ -812,7 +835,7 @@ final class PlaybackEngine {
     }
 
     /// The newest frame from `output` for now, if there's one not yet shown.
-    private func take(from output: AVPlayerItemVideoOutput) -> CVPixelBuffer? {
+    private func take(from output: AVPlayerItemVideoOutput, display: Bool = true) -> CVPixelBuffer? {
         let t = output.itemTime(forHostTime: CACurrentMediaTime())
         guard output.hasNewPixelBuffer(forItemTime: t) else { return nil }
         var shown = CMTime.zero
@@ -828,7 +851,7 @@ final class PlaybackEngine {
             return nil
         }
         if frame != nil {
-            lastFrame = frame
+            if display { lastFrame = frame }
             lastPlayerFrame = frame
             if shown.isNumeric { shownTime = shown.seconds }
         }
@@ -901,8 +924,9 @@ final class PlaybackEngine {
         guard stillShowing else { return }
         stillShowing = false
         endScrubFrames()
-        // While playing, the live player supplies the very next frame; don't flash an old cached frame over it.
-        if !isPlaying { restorePlayerFrame = true }
+        // Immediately return to the live (or paused) player frame on the very next display tick —
+        // `lastPlayerFrame` was kept fresh throughout `stillShowing`, so there is zero lag and no stale flash.
+        restorePlayerFrame = true
     }
 
     func endScrubFrames() {
@@ -974,6 +998,8 @@ final class PlaybackEngine {
         retire()
         signature = nil
         isSeeking = false
+        stillShowing = false
+        restorePlayerFrame = false
         lastFrame = nil
         lastPlayerFrame = nil
         scrubReady = nil
