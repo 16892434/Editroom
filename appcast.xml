@@ -3,15 +3,14 @@
   <channel>
     <title>Editroom</title>
     <item>
-      <title>Version 1.2.1</title>
-      <pubDate>Mon, 30 Nov 2026 23:56:54 +0000</pubDate>
-      <sparkle:version>22</sparkle:version>
-      <sparkle:shortVersionString>1.2.1</sparkle:shortVersionString>
+      <title>Version 1.2.2</title>
+      <pubDate>Tue, 01 Dec 2026 04:04:35 +0000</pubDate>
+      <sparkle:version>23</sparkle:version>
+      <sparkle:shortVersionString>1.2.2</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-      <link>https://github.com/robbietilton/Editroom/releases/tag/v1.2.1</link>
-      <changes><![CDATA[Opt-in FCPXML 1.10 timeline export for Final Cut Pro and DaVinci Resolve (enable in Settings › General › Export)
-Fixed brief audio dropouts when moving clips vertically between tracks or creating/undoing tracks during live playback]]></changes>
-      <enclosure url="https://github.com/robbietilton/Editroom/releases/download/v1.2.1/Editroom.dmg" sparkle:edSignature="7k9Em5jcF5IBvD/Lbmt4e0DFD+wgyR/3K39+orAi0OxQgy4QogEitEFS0fy6p5Q2L5S7hRdQRGWyied9TWa1Dw==" length="13606445" type="application/octet-stream"/>
+      <link>https://github.com/robbietilton/Editroom/releases/tag/v1.2.2</link>
+      <changes><![CDATA[Smoother, flicker-free keyframe handle dragging with instant viewer snap-back on release]]></changes>
+      <enclosure url="https://github.com/robbietilton/Editroom/releases/download/v1.2.2/Editroom.dmg" sparkle:edSignature="JkgnEAavxac8XDjXJlrv4u//igpIgueS48Sy6/lSib3DTPVB6y33vkZV3USgO8BxQzIvCxQui+EMYKpggT3FBg==" length="13607486" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>
