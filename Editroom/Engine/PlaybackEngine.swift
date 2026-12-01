@@ -746,20 +746,30 @@ final class PlaybackEngine {
     func pullFrame() -> CVPixelBuffer? {
         if let at = swapAt, CACurrentMediaTime() >= at { swapToSpare() }
         if stillShowing || scrubActive {
-            // While a trim/hover still or live scrub frame is held up, keep draining the player quietly
-            // in the background so stale in-flight seek frames never flash over the current scrub frame.
+            // Deliver the newest scrub/still frame first so release snap-back appears in ~2ms.
+            if let ready = scrubReady {
+                scrubReady = nil
+                lastFrame = ready.buffer
+                if scrubActive { shownTime = ready.time }
+                return ready.buffer
+            }
+            // After a handle release (`releaseScrubOnSeek`), hand off to AVPlayer only once the exact seek
+            // has landed AND a real pixel buffer is ready — never discarding the scrub frame early.
+            if !stillShowing && scrubActive && releaseScrubOnSeek && !isSeeking,
+               let output = videoOutput, let frame = take(from: output) {
+                lastTaken = CACurrentMediaTime()
+                retire()
+                scrubActive = false
+                releaseScrubOnSeek = false
+                return frame
+            }
+            // Otherwise keep draining stale player frames quietly so they never flash over the scrub/still.
             if let output = videoOutput, take(from: output, display: false) != nil {
                 lastTaken = CACurrentMediaTime()
                 retire()
             } else if let r = retiring {
                 if CACurrentMediaTime() > r.until || !isPlaying { retire() }
                 else if let o = r.output { _ = take(from: o, display: false) }
-            }
-            if let ready = scrubReady {
-                scrubReady = nil
-                lastFrame = ready.buffer
-                if scrubActive { shownTime = ready.time }
-                return ready.buffer
             }
             return nil
         }
@@ -891,6 +901,7 @@ final class PlaybackEngine {
             }
         }
         scrubActive = true
+        releaseScrubOnSeek = false
         scrubNext = (at, pictures, nil)
         drawScrubFrame()
         // The picture belongs here now: a seek still landing somewhere else (the one a pause makes) goes on to here
@@ -922,8 +933,17 @@ final class PlaybackEngine {
     /// A scrub frame (timeline scrub or live keyframe/curve drag) is currently owning the viewer until
     /// `endScrubFrames()` hands back to `AVPlayer`, preventing late seek frames from flickering over it.
     private var scrubActive = false
+    /// When true, `scrubActive` stays up while an exact seek runs in the background (so the viewer shows the
+    /// destination frame instantly via `ScrubCache`) and hands off to `AVPlayer` as soon as the seek lands.
+    private var releaseScrubOnSeek = false
     private var lastPlayerFrame: CVPixelBuffer?
     private var restorePlayerFrame = false
+
+    /// Immediately starts an exact `AVPlayer` seek while keeping the current scrub frame up until it lands.
+    func settleAfterScrub(to time: Double) {
+        releaseScrubOnSeek = true
+        seek(to: time, fast: false)
+    }
 
     func endStill() {
         guard stillShowing else { return }
@@ -936,6 +956,7 @@ final class PlaybackEngine {
 
     func endScrubFrames() {
         scrubActive = false
+        releaseScrubOnSeek = false
         scrubGeneration += 1
         scrubNext = nil
         scrubReady = nil
@@ -1006,6 +1027,7 @@ final class PlaybackEngine {
         isSeeking = false
         stillShowing = false
         scrubActive = false
+        releaseScrubOnSeek = false
         restorePlayerFrame = false
         lastFrame = nil
         lastPlayerFrame = nil

@@ -1385,6 +1385,22 @@ final class EditorModel: ObservableObject {
         }
     }
 
+    /// Ends a live keyframe/ramp drag and snaps the viewer back to `time` immediately via `ScrubCache`
+    /// while the exact `AVPlayer` frame settles seamlessly in the background.
+    func endPreview(returningTo time: Double) {
+        skimTime = nil
+        settleWork?.cancel()
+        guard !isPlaying else { return }
+        playhead = max(0, project.snapFrame(time))
+        rebuildNow(refreshPlayer: false)
+        if engine.showScrubFrame(at: playhead, cache: media.scrubCache) {
+            engine.settleAfterScrub(to: playhead)
+        } else {
+            engine.endScrubFrames()
+            engine.seek(to: playhead)
+        }
+    }
+
     private var settleWork: DispatchWorkItem?
 
     /// The exact frame once scrubbing or skimming rests (the playhead's, or the skimmer's).

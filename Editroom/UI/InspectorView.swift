@@ -315,9 +315,9 @@ struct InspectorView: View {
                                 model.commitLive()
                                 if let back = rampPlayhead {
                                     rampPlayhead = nil
-                                    model.seek(to: back)
+                                    model.endPreview(returningTo: back)
                                 } else if !model.isPlaying {
-                                    model.seek(to: model.playhead)
+                                    model.endPreview(returningTo: model.playhead)
                                 }
                             }
                         }, onChange: { shape, focus in
@@ -756,8 +756,8 @@ struct InspectorView: View {
                     model.showPlayheadTime = began
                     if !began {
                         model.commitLive()
-                        if let back = zoomPlayhead { zoomPlayhead = nil; model.seek(to: back) }
-                        else if !model.isPlaying { model.seek(to: model.playhead) }
+                        if let back = zoomPlayhead { zoomPlayhead = nil; model.endPreview(returningTo: back) }
+                        else if !model.isPlaying { model.endPreview(returningTo: model.playhead) }
                     }
                 }, onChange: { z, scale, focus in
                     model.live(autoCommit: false) { p in apply(z, scale, &p) }
@@ -813,8 +813,8 @@ struct InspectorView: View {
                               model.showPlayheadTime = began
                               if !began {
                                   model.commitLive()
-                                  if let back = zoomPlayhead { zoomPlayhead = nil; model.seek(to: back) }
-                                  else if !model.isPlaying { model.seek(to: model.playhead) }
+                                  if let back = zoomPlayhead { zoomPlayhead = nil; model.endPreview(returningTo: back) }
+                                  else if !model.isPlaying { model.endPreview(returningTo: model.playhead) }
                               }
                           },
                           onChange: { m, target, focus in
@@ -864,8 +864,8 @@ struct InspectorView: View {
                               model.showPlayheadTime = began
                               if !began {
                                   model.commitLive()
-                                  if let back = zoomPlayhead { zoomPlayhead = nil; model.seek(to: back) }
-                                  else if !model.isPlaying { model.seek(to: model.playhead) }
+                                  if let back = zoomPlayhead { zoomPlayhead = nil; model.endPreview(returningTo: back) }
+                                  else if !model.isPlaying { model.endPreview(returningTo: model.playhead) }
                               }
                           },
                           onChange: { m, target, focus in
