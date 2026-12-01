@@ -3,14 +3,17 @@
   <channel>
     <title>Editroom</title>
     <item>
-      <title>Version 1.2.3</title>
-      <pubDate>Tue, 01 Dec 2026 17:12:18 +0000</pubDate>
-      <sparkle:version>24</sparkle:version>
-      <sparkle:shortVersionString>1.2.3</sparkle:shortVersionString>
+      <title>Version 1.2.4</title>
+      <pubDate>Tue, 01 Dec 2026 23:37:43 +0000</pubDate>
+      <sparkle:version>25</sparkle:version>
+      <sparkle:shortVersionString>1.2.4</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-      <link>https://github.com/robbietilton/Editroom/releases/tag/v1.2.3</link>
-      <changes><![CDATA[Fixed a brief 1-frame flash of a deleted clip in the viewer when skimming an empty timeline]]></changes>
-      <enclosure url="https://github.com/robbietilton/Editroom/releases/download/v1.2.3/Editroom.dmg" sparkle:edSignature="eLQVA6FevNst1avI6F3Yhte8Y6KZp42Ci902jffmg9enVPRXVJ+OjJW0aaE9+eQt4qO6W4hS3+5C5OzFbs4eCA==" length="13607431" type="application/octet-stream"/>
+      <link>https://github.com/robbietilton/Editroom/releases/tag/v1.2.4</link>
+      <changes><![CDATA[Instant audio playback when pressing Play (pre-primed while paused)
+Opening a project now fits the entire timeline in view
+Fixed a rare viewer freeze when starting playback after hovering media thumbnails
+Fixed live trim release briefly flashing an earlier clip instead of the current playhead frame]]></changes>
+      <enclosure url="https://github.com/robbietilton/Editroom/releases/download/v1.2.4/Editroom.dmg" sparkle:edSignature="8FhizYrrq/jGj+MB7WgjIMrK/Pv3dvgeugdt3AUxWx3dLNCaQ3kJj1WBwsIJgFuEx4nAZahde5sxzQ/vG6nVAA==" length="13616530" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>
