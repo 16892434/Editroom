@@ -23,8 +23,25 @@ final class AudioStream: @unchecked Sendable {
     private struct SyncState {
         var playing = false
         var stretches: [(render: CMTime, offset: CMTime)] = []
+        var primedTime: Double?
     }
     private let syncLock = OSAllocatedUnfairLock(initialState: SyncState())
+
+    /// State describing audio buffers already pre-decoded and enqueued while paused (`rate == 0`).
+    private struct PrimedState {
+        let time: CMTime
+        let compositionID: ObjectIdentifier
+        let duration: CMTime
+    }
+    private var primed: PrimedState?
+
+    /// Lock-free check for whether audio is already decoded and sitting in CoreAudio's queue at `t`.
+    func isPrimed(at t: Double) -> Bool {
+        syncLock.withLock {
+            guard !$0.playing, let pt = $0.primedTime else { return false }
+            return abs(pt - t) < 0.002
+        }
+    }
 
     /// Per-track config passed on `load`.
     struct LaneConfig {
@@ -40,6 +57,8 @@ final class AudioStream: @unchecked Sendable {
     /// A new reader starts at least this far before where its sound is wanted, and what it reads first is
     /// dropped: a freshly started decoder and resampler take up to about 0.1s to settle, which would click.
     private static let lead = CMTime(seconds: 0.25, preferredTimescale: 48000)
+    /// Shorter decoder priming lead for fresh starts from pause (no prior stream to phase-match against).
+    private static let startLead = CMTime(seconds: 0.05, preferredTimescale: 48000)
 
     /// One audio track's sound: its own renderer, and what's queued on it.
     private final class Lane {
@@ -175,7 +194,9 @@ final class AudioStream: @unchecked Sendable {
         flushObserver = NotificationCenter.default.addObserver(forName: .AVSampleBufferAudioRendererWasFlushedAutomatically, object: nil, queue: nil) { [weak self] note in
             guard let renderer = note.object as? AVSampleBufferAudioRenderer else { return }
             self?.queue.async {
-                guard let self, self.playing, let lane = self.lanes.values.first(where: { $0.renderer === renderer }) else { return }
+                guard let self, let lane = self.lanes.values.first(where: { $0.renderer === renderer }) else { return }
+                self.clearPrime()
+                guard self.playing else { return }
                 lane.queuedEnd = nil
                 self.updateLatency()
                 self.join(lane)
@@ -224,6 +245,7 @@ final class AudioStream: @unchecked Sendable {
             self.composition = composition
             self.mix = mix
             self.duration = CompositionBuilder.time(duration)
+            if !self.playing && self.primed != nil { self.clearPrime() }
             let tracks = composition == nil
                 ? tracks.mapValues { LaneConfig(tracks: [], rate: 48000.0, needsSpectral: false, signature: $0.signature) }
                 : tracks
@@ -357,7 +379,13 @@ final class AudioStream: @unchecked Sendable {
     func setTrackGains(_ gains: [UUID: Float]) {
         queue.async {
             self.trackGains = gains
-            for (id, lane) in self.lanes { self.applyGain(id, to: lane) }
+            var boostChanged = false
+            for (id, lane) in self.lanes {
+                let prev = lane.boost
+                self.applyGain(id, to: lane)
+                if abs(lane.boost - prev) > 1e-4 { boostChanged = true }
+            }
+            if !self.playing && boostChanged && self.primed != nil { self.clearPrime() }
         }
     }
 
@@ -367,13 +395,115 @@ final class AudioStream: @unchecked Sendable {
             let new = span.map { (start: CompositionBuilder.time($0.start), end: CompositionBuilder.time($0.end)) }
             guard new?.start != self.loop?.start || new?.end != self.loop?.end else { return }
             self.loop = new
-            if self.playing { self.lanes.values.forEach { self.continueWithNewSound($0) } }
+            if self.playing {
+                self.lanes.values.forEach { self.continueWithNewSound($0) }
+            } else if let p = self.primed, let new, p.time + self.latency + Self.ahead >= new.end {
+                self.clearPrime()
+            }
+        }
+    }
+
+    /// Discards any paused pre-primed buffers (must be called on `queue`).
+    private func clearPrime() {
+        guard primed != nil else { return }
+        primed = nil
+        syncLock.withLock { $0.primedTime = nil }
+        guard !playing else { return }
+        for lane in lanes.values {
+            lane.feed?.reader.cancelReading()
+            lane.feed = nil
+            lane.held = nil
+            lane.needsPrime = false
+            lane.queuedEnd = nil
+            lane.readEnd = nil
+            lane.renderer.flush()
+        }
+    }
+
+    /// Pre-decodes and enqueues the opening stretch of audio at `t` while paused (`rate == 0`) so
+    /// pressing Play starts audio immediately on the next hardware cycle with zero decode delay.
+    func prime(at t: Double) {
+        queue.async {
+            guard !self.playing, let comp = self.composition else { return }
+            let start = CompositionBuilder.time(t)
+            guard start < self.duration else { return }
+            let compID = ObjectIdentifier(comp)
+            if let p = self.primed,
+               abs((p.time - start).seconds) < 1e-3,
+               p.compositionID == compID,
+               p.duration == self.duration {
+                return
+            }
+            for lane in self.lanes.values {
+                lane.feed?.reader.cancelReading()
+                lane.feed = nil
+                lane.held = nil
+                lane.needsPrime = false
+                lane.queuedEnd = nil
+                lane.readEnd = nil
+                lane.renderer.flush()
+            }
+            for r in self.spareRenderers { r.flush() }
+            while self.spareRenderers.count < Self.sparePoolSize {
+                let r = AVSampleBufferAudioRenderer()
+                self.synchronizer.addRenderer(r)
+                self.spareRenderers.append(r)
+            }
+            self.synchronizer.setRate(0, time: start)
+            self.stretches = [(start, .zero)]
+            for lane in self.lanes.values where !lane.tracks.isEmpty {
+                lane.readEnd = (start, start)
+                lane.feed = self.makeFeed(lane, from: start, offset: .zero, lead: Self.startLead)
+            }
+            self.pump(until: start + self.latency + Self.ahead)
+            self.primed = PrimedState(time: start, compositionID: compID, duration: self.duration)
+            self.syncLock.withLock { $0.primedTime = start.seconds }
+        }
+    }
+
+    /// Pre-warms idle spare renderers and empty lanes with a 5ms silent buffer so their CoreAudio
+    /// output queues are already initialized if a clip is dragged onto them mid-playback.
+    private func warmIdleRenderers(at start: CMTime) {
+        guard let warmup = Self.makeSilentWarmupBuffer(at: start) else { return }
+        for r in spareRenderers where r.isReadyForMoreMediaData {
+            r.enqueue(warmup)
+        }
+        for lane in lanes.values where lane.tracks.isEmpty && lane.renderer.isReadyForMoreMediaData {
+            lane.renderer.enqueue(warmup)
         }
     }
 
     /// Starts the sound at timeline time `t`, heard from host time `host` (the picture starts then too).
     func start(at t: Double, host: CMTime) {
         queue.async {
+            let start = CompositionBuilder.time(t)
+            let compID = self.composition.map(ObjectIdentifier.init)
+            let usePrimed = !self.playing && self.primed.map {
+                abs(($0.time - start).seconds) < 0.002
+                    && $0.compositionID == compID
+                    && $0.duration == self.duration
+            } ?? false
+            self.primed = nil
+            self.syncLock.withLock { $0.primedTime = nil }
+
+            if usePrimed {
+                // Opening audio buffers are already sitting in CoreAudio's queue — just start the clock!
+                self.synchronizer.setRate(1, time: start, atHostTime: host)
+                self.playing = true
+                self.stretches = [(start, .zero)]
+                self.syncLock.withLock {
+                    $0.playing = true
+                    $0.stretches = self.stretches
+                }
+                if !self.timerRunning, let t = self.timer {
+                    self.timerRunning = true
+                    t.resume()
+                }
+                self.pump()
+                self.warmIdleRenderers(at: start)
+                return
+            }
+
             for lane in self.lanes.values {
                 lane.feed?.reader.cancelReading()
                 lane.renderer.flush()
@@ -388,11 +518,20 @@ final class AudioStream: @unchecked Sendable {
                     self.spareRenderers.append(r)
                 }
             }
-            let start = CompositionBuilder.time(t)
+            self.synchronizer.setRate(0, time: start)
+            self.stretches = [(start, .zero)]
+            // Decode and enqueue the opening buffers BEFORE starting the clock so the first buffer never arrives late.
+            for lane in self.lanes.values {
+                lane.held = nil
+                lane.needsPrime = false
+                lane.queuedEnd = nil
+                lane.readEnd = lane.tracks.isEmpty ? nil : (start, start)
+                lane.feed = self.makeFeed(lane, from: start, offset: .zero, lead: Self.startLead)
+            }
+            self.pump(until: start + self.latency + Self.ahead)
             // Render time is timeline time at the start.
             self.synchronizer.setRate(1, time: start, atHostTime: host)
             self.playing = true
-            self.stretches = [(start, .zero)]
             self.syncLock.withLock {
                 $0.playing = true
                 $0.stretches = self.stretches
@@ -401,30 +540,14 @@ final class AudioStream: @unchecked Sendable {
                 self.timerRunning = true
                 t.resume()
             }
-            // Pre-warm idle spare renderers and empty lanes with a 5ms silent buffer at `start` so their
-            // CoreAudio output queues are already initialized if a clip is dragged onto them mid-playback.
-            if let warmup = Self.makeSilentWarmupBuffer(at: start) {
-                for r in self.spareRenderers where r.isReadyForMoreMediaData {
-                    r.enqueue(warmup)
-                }
-                for lane in self.lanes.values where lane.tracks.isEmpty && lane.renderer.isReadyForMoreMediaData {
-                    lane.renderer.enqueue(warmup)
-                }
-            }
-            for lane in self.lanes.values {
-                lane.held = nil
-                lane.needsPrime = false
-                lane.queuedEnd = nil
-                lane.readEnd = lane.tracks.isEmpty ? nil : (start, start)
-                lane.feed = self.makeFeed(lane, from: start, offset: .zero)
-            }
-            self.pump()
+            self.warmIdleRenderers(at: start)
         }
     }
 
     func stop() {
         queue.async {
             self.playing = false
+            self.primed = nil
             self.synchronizer.rate = 0
             if self.timerRunning, let t = self.timer {
                 self.timerRunning = false
@@ -460,6 +583,7 @@ final class AudioStream: @unchecked Sendable {
             self.syncLock.withLock {
                 $0.playing = false
                 $0.stretches = []
+                $0.primedTime = nil
             }
         }
     }
@@ -528,7 +652,7 @@ final class AudioStream: @unchecked Sendable {
     }
 
     /// A reader of a lane's sound from timeline time `start`, to the loop's end or the edit's.
-    private func makeFeed(_ lane: Lane, from start: CMTime, offset: CMTime) -> Feed? {
+    private func makeFeed(_ lane: Lane, from start: CMTime, offset: CMTime, lead: CMTime = AudioStream.lead) -> Feed? {
         guard let composition else { return nil }
         let tracks = lane.tracks.compactMap { composition.track(withTrackID: $0) }
         guard !tracks.isEmpty else { return nil }
@@ -556,7 +680,7 @@ final class AudioStream: @unchecked Sendable {
         reader.add(output)
         // On a tenth of a second from the timeline's start (a whole number of samples at every usual
         // rate), as every reader of this edit starts, so any that does resample does so alike.
-        let readStart = CMTime(value: CMTimeValue(max(0, ((start - Self.lead).seconds * 10).rounded(.down))), timescale: 10)
+        let readStart = CMTime(value: CMTimeValue(max(0, ((start - lead).seconds * 10).rounded(.down))), timescale: 10)
         reader.timeRange = CMTimeRange(start: readStart, end: readEnd)
         guard reader.startReading() else { return nil }
         if stretches.last?.offset != offset {
@@ -567,10 +691,10 @@ final class AudioStream: @unchecked Sendable {
         return Feed(reader: reader, output: output, offset: offset, from: start, until: end, rate: lane.rate)
     }
 
-    /// Keeps every lane topped up to `ahead` of what's being heard.
-    private func pump() {
-        guard playing else { return }
-        let limit = synchronizer.currentTime() + latency + Self.ahead
+    /// Keeps every lane topped up to `ahead` of what's being heard (or up to `customLimit` when priming).
+    private func pump(until customLimit: CMTime? = nil) {
+        guard playing || customLimit != nil else { return }
+        let limit = customLimit ?? (synchronizer.currentTime() + latency + Self.ahead)
         for lane in lanes.values {
             // A renderer that has failed (the output turned it down): a fresh one in its place, picking up just
             // ahead of what's heard, rather than silence until Editroom is opened again.

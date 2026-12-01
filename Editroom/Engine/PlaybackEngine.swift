@@ -23,6 +23,7 @@ final class PlaybackEngine {
     private var videoOutput: AVPlayerItemVideoOutput?
     private var signature: Int?
     private var isSeeking = false
+    private var seekStartedAt = 0.0
     private var targetTime: Double = 0
     private var endObserver: NSObjectProtocol?
 
@@ -83,7 +84,8 @@ final class PlaybackEngine {
             if audioKey != nil {
                 audioKey = nil
                 audioDuration = 0
-                audio.stop()
+                cancelAudioPrime()
+        audio.stop()
                 audio.load(nil, mix: nil, duration: 0, tracks: [:])
             }
         } else if newAudioKey != audioKey {
@@ -112,6 +114,7 @@ final class PlaybackEngine {
                 lanes[t.id] = AudioStream.LaneConfig(tracks: compTracks, rate: rate, needsSpectral: needsSpectral, signature: laneSig)
             }
             audio.load(sound.flatMap { $0.hasAudio ? $0.composition : nil }, mix: sound?.audioMix, duration: total, tracks: lanes)
+            if !isPlaying { scheduleAudioPrime(at: time, delay: 0.05) }
         } else if abs(audioDuration - total) > 1e-6 {
             audioDuration = total
             audio.setDuration(total)
@@ -120,7 +123,8 @@ final class PlaybackEngine {
         // 3. Video: empty timeline tears down the player.
         guard total > 0 else {
             abandonHandoff()
-            audio.stop()
+            cancelAudioPrime()
+        audio.stop()
             player.replaceCurrentItem(with: nil)
             videoOutput = nil
             dropSpare()
@@ -149,7 +153,8 @@ final class PlaybackEngine {
         guard let built = CompositionBuilder.build(project: project, media: media,
                                                    renderSize: CompositionBuilder.previewSize(for: project), includeAudio: false, keepAllTracks: true) else {
             abandonHandoff()
-            audio.stop()
+            cancelAudioPrime()
+        audio.stop()
             player.replaceCurrentItem(with: nil)
             videoOutput = nil
             dropSpare()
@@ -329,7 +334,12 @@ final class PlaybackEngine {
     /// Picture and sound start together, a moment from now (time for the sound to be read and queued).
     func play() {
         guard player.currentItem != nil else { return }
+        cancelAudioPrime()
         endScrubFrames()
+        if stillShowing {
+            stillShowing = false
+            restorePlayerFrame = false
+        }
         if isSeeking {
             // Wherever the seek lands, the sound joins it there.
             player.playImmediately(atRate: 1)
@@ -338,8 +348,17 @@ final class PlaybackEngine {
         }
         let raw = player.currentTime().seconds
         let t = raw.isFinite ? max(0, raw) : currentTime
-        // Far enough ahead for audio queueing and the output's own delay (Bluetooth headphones), so the first sound isn't late.
-        let host = CMTimeAdd(CMClockGetTime(CMClockGetHostTimeClock()), CMTime(seconds: 0.035 + audio.outputLatency, preferredTimescale: 1_000_000_000))
+        // When audio is already pre-primed at `t` (the common case after pause/seek), opening PCM buffers
+        // are already sitting in CoreAudio's queue so wired/built-in outputs need only a tiny 12ms margin.
+        // Bluetooth devices (>80ms radio delay) keep their output latency so the first syllables aren't clipped.
+        let lat = audio.outputLatency
+        let lead: Double
+        if audio.isPrimed(at: t) {
+            lead = lat > 0.08 ? lat + 0.015 : 0.012
+        } else {
+            lead = lat > 0.08 ? lat + 0.035 : 0.030
+        }
+        let host = CMTimeAdd(CMClockGetTime(CMClockGetHostTimeClock()), CMTime(seconds: lead, preferredTimescale: 1_000_000_000))
         audio.setLoop(loopSpan)
         audio.start(at: t, host: host)
         // Passing `.invalid` when the decoder is already parked at `t` avoids an internal re-seek/preroll on large long-GOP files.
@@ -347,21 +366,44 @@ final class PlaybackEngine {
         player.setRate(1, time: parked ? .invalid : CompositionBuilder.time(t), atHostTime: host)
     }
 
+    private var primeWork: DispatchWorkItem?
+
+    private func cancelAudioPrime() {
+        primeWork?.cancel()
+        primeWork = nil
+    }
+
+    /// Pre-primes `AudioStream` at `time` shortly after pausing, seeking, or rebuilding while paused.
+    private func scheduleAudioPrime(at time: Double, delay: Double = 0.04) {
+        cancelAudioPrime()
+        guard !isPlaying, duration > 0 else { return }
+        let target = clamp(time)
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.isPlaying, self.duration > 0 else { return }
+            self.audio.prime(at: target)
+        }
+        primeWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
     func pause() {
         player.pause()
         // Where it stopped is where the picture belongs now (frames from elsewhere are kept off; see `take`).
         if !isSeeking { targetTime = clamp(currentTime) }
         retire()
+        cancelAudioPrime()
         audio.stop()
         afterSeek = .none
         settleHandoff()
         cancelSwap()
+        scheduleAudioPrime(at: targetTime, delay: 0.04)
     }
 
     /// Updates `targetTime` while paused without issuing a redundant seek when the viewer is already showing that frame.
     func setPausedTime(_ time: Double) {
         guard !isPlaying, !isSeeking else { return }
         targetTime = clamp(time)
+        scheduleAudioPrime(at: targetTime, delay: 0.04)
     }
 
     /// What's done once a seek made while playing lands: the sound starts again where the picture lands
@@ -409,8 +451,14 @@ final class PlaybackEngine {
     /// drag. The exact frame follows as soon as the scrub rests (`seek(to:)` again, not fast).
     func seek(to time: Double, fast: Bool = false) {
         settleHandoff()
+        cancelAudioPrime()
+        if stillShowing {
+            stillShowing = false
+            restorePlayerFrame = false
+        }
         if isPlaying {
-            audio.stop()
+            cancelAudioPrime()
+        audio.stop()
             afterSeek = .startSound
         }
         movePicture(to: time, fast: fast)
@@ -443,6 +491,7 @@ final class PlaybackEngine {
     private func performSeek() {
         guard let item = player.currentItem else { isSeeking = false; return }
         isSeeking = true
+        seekStartedAt = CACurrentMediaTime()
         let t = targetTime
         let exact = exactWanted
         seekingExact = exact
@@ -459,7 +508,8 @@ final class PlaybackEngine {
                     switch self.afterSeek {
                     case .startSound: self.syncSound()
                     case .pictureToSound: self.syncPicture()
-                    case .none: break
+                    case .none:
+                        if !self.isPlaying { self.scheduleAudioPrime(at: self.targetTime, delay: 0.04) }
                     }
                     self.afterSeek = .none
                 }
@@ -747,17 +797,35 @@ final class PlaybackEngine {
     /// Pulls the newest decoded frame, if one arrived since the last call.
     func pullFrame() -> CVPixelBuffer? {
         if let at = swapAt, CACurrentMediaTime() >= at { swapToSpare() }
-        if stillShowing || scrubActive {
-            // Deliver the newest scrub/still frame first so release snap-back appears in ~2ms.
+        if stillShowing {
+            // ALWAYS drain the live player on every display tick — even when `scrubReady` also has a new
+            // trim still to show — so `AVPlayerItemVideoOutput` stays hot and `lastPlayerFrame` tracks the
+            // live playhead (never staying stale on an earlier clip when the trim handle is released).
+            if let output = videoOutput, take(from: output, display: false) != nil {
+                lastTaken = CACurrentMediaTime()
+                retire()
+            } else if let r = retiring {
+                if CACurrentMediaTime() > r.until || !isPlaying { retire() }
+                else if let o = r.output { _ = take(from: o, display: false) }
+            }
             if let ready = scrubReady {
                 scrubReady = nil
                 lastFrame = ready.buffer
-                if scrubActive { shownTime = ready.time }
+                return ready.buffer
+            }
+            return nil
+        }
+        if scrubActive {
+            // Deliver the newest scrub frame first so release snap-back appears in ~2ms.
+            if let ready = scrubReady {
+                scrubReady = nil
+                lastFrame = ready.buffer
+                shownTime = ready.time
                 return ready.buffer
             }
             // After a handle release (`releaseScrubOnSeek`), hand off to AVPlayer only once the exact seek
             // has landed AND a real pixel buffer is ready — never discarding the scrub frame early.
-            if !stillShowing && scrubActive && releaseScrubOnSeek && !isSeeking,
+            if releaseScrubOnSeek && !isSeeking,
                let output = videoOutput, let frame = take(from: output) {
                 lastTaken = CACurrentMediaTime()
                 retire()
@@ -765,7 +833,7 @@ final class PlaybackEngine {
                 releaseScrubOnSeek = false
                 return frame
             }
-            // Otherwise keep draining stale player frames quietly so they never flash over the scrub/still.
+            // Otherwise keep draining stale player frames quietly so they never flash over the scrub frame.
             if let output = videoOutput, take(from: output, display: false) != nil {
                 lastTaken = CACurrentMediaTime()
                 retire()
@@ -788,7 +856,9 @@ final class PlaybackEngine {
                 retire()
                 return live
             }
-            if let back = lastPlayerFrame {
+            // Only fall back to `lastPlayerFrame` when paused or when it is genuinely fresh at the current
+            // playhead — never flash a stale frame from an earlier clip during live playback.
+            if let back = lastPlayerFrame, !isPlaying || abs(lastPlayerFrameTime - currentTime) < 0.15 {
                 lastFrame = back
                 return back
             }
@@ -822,9 +892,13 @@ final class PlaybackEngine {
     /// there is asked for again, so it's a moment's hitch rather than a picture that stays stuck. Noted in the
     /// system log (Console, "playback"), so a hitch can be told apart from something else.
     private func healIfStuck() {
+        let now = CACurrentMediaTime()
+        // Safety valve: if an AVPlayer seek callback was ever dropped, never leave `isSeeking` wedged forever.
+        if isSeeking, now - seekStartedAt > 1.5 {
+            isSeeking = false
+        }
         guard !stillShowing, scrubReady == nil, !isSeeking, !handingOff, let item = player.currentItem,
               item.status == .readyToPlay, let old = videoOutput else { return }
-        let now = CACurrentMediaTime()
         guard now - lastHeal > 0.5, now - lastTaken > 0.25 else { return }
         let stuck: Bool
         if isPlaying {
@@ -866,7 +940,10 @@ final class PlaybackEngine {
         if frame != nil {
             if display { lastFrame = frame }
             lastPlayerFrame = frame
-            if shown.isNumeric { shownTime = shown.seconds }
+            if shown.isNumeric {
+                shownTime = shown.seconds
+                lastPlayerFrameTime = shown.seconds
+            }
         }
         return frame
     }
@@ -939,6 +1016,7 @@ final class PlaybackEngine {
     /// destination frame instantly via `ScrubCache`) and hands off to `AVPlayer` as soon as the seek lands.
     private var releaseScrubOnSeek = false
     private var lastPlayerFrame: CVPixelBuffer?
+    private var lastPlayerFrameTime: Double = -1
     private var restorePlayerFrame = false
 
     /// Immediately starts an exact `AVPlayer` seek while keeping the current scrub frame up until it lands.
@@ -1015,6 +1093,7 @@ final class PlaybackEngine {
     func unload() {
         abandonHandoff()
         cancelSwap()
+        cancelAudioPrime()
         audio.stop()
         audio.load(nil, mix: nil, duration: 0, tracks: [:])
         audioKey = nil

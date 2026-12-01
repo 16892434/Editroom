@@ -353,6 +353,13 @@ private struct MediaThumb: View {
                     preview?.clear()
                 }
             }
+            .onDisappear {
+                if scrub != nil {
+                    scrub = nil
+                    frame = nil
+                    preview?.clear()
+                }
+            }
         }
     }
 }

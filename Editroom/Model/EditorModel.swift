@@ -26,6 +26,8 @@ final class TimelineViewState: ObservableObject {
     @Published var viewHeight: CGFloat = 300
     /// Set until the timeline has reported its real size and the tracks have been centred in it.
     var needsInitialCentering = true
+    /// Set when a non-empty project is opened so the timeline fits its entire duration once its real width is known.
+    var needsInitialFit = false
 
     static let rowRange: ClosedRange<CGFloat> = 30...110
 }
@@ -1289,6 +1291,7 @@ final class EditorModel: ObservableObject {
     static let playFromSkimmerKey = "playFromSkimmer"
 
     func play() {
+        sourcePreview.clear()
         if let s = skimTime {
             if UserDefaults.standard.object(forKey: Self.playFromSkimmerKey) as? Bool ?? true {
                 playhead = s
@@ -1340,6 +1343,7 @@ final class EditorModel: ObservableObject {
     }
 
     func seek(to time: Double) {
+        sourcePreview.clear()
         skimTime = nil
         settleWork?.cancel()
         engine.endScrubFrames()
@@ -1354,6 +1358,7 @@ final class EditorModel: ObservableObject {
     /// Moving the playhead by dragging it: the viewer keeps up with the nearest frame it can show at
     /// once, and the exact frame follows when the drag rests for a moment or stops.
     func scrub(to time: Double) {
+        sourcePreview.clear()
         skimTime = nil
         if isPlaying {
             engine.pause()
@@ -1544,6 +1549,7 @@ final class EditorModel: ObservableObject {
 
     /// Zooms around the playhead: it keeps its place on screen, or is brought to the centre if it was off screen.
     func setZoom(_ newPPS: CGFloat) {
+        view.needsInitialFit = false
         let old = view.pps
         let pps = min(TimelineViewState.maxPPS, max(minPPS, newPPS))
         guard abs(pps - old) > 1e-9 else { return }
@@ -3141,7 +3147,14 @@ final class EditorModel: ObservableObject {
         project = p
         fileURL = url
         isDirty = false
-        setView(scrollX: 0)
+        if p.duration > 0 {
+            // Fit the entire timeline and its contents on open (and re-fit once the window reports its real width).
+            view.needsInitialFit = true
+            zoomToFit()
+        } else {
+            view.needsInitialFit = false
+            setView(pps: 80, scrollX: 0)
+        }
         fitRows()
         setNeedsRebuild()
         Task {

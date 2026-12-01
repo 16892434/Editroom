@@ -221,6 +221,10 @@ final class TimelineCanvas: NSView {
                 state.needsInitialCentering = false
                 self.model.fitRows()
             }
+            if state.needsInitialFit, newSize.width > 80 {
+                state.needsInitialFit = false
+                if self.model.project.duration > 0 { self.model.zoomToFit() }
+            }
             self.model.clampView()
         }
         skimView.frame.size = CGSize(width: SkimLineView.width, height: newSize.height)
