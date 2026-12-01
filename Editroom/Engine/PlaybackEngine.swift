@@ -66,7 +66,7 @@ final class PlaybackEngine {
 
     /// Rebuilds the player item. Changes that don't alter audio or video skip building that side completely,
     /// and visual tweaks that keep the edit structure only swap `videoComposition`.
-    func rebuild(project: Project, media: MediaStore, at time: Double) {
+    func rebuild(project: Project, media: MediaStore, at time: Double, refresh shouldRefresh: Bool = true) {
         fps = project.fps
         hdr = project.isHDR
         let total = project.duration
@@ -180,7 +180,7 @@ final class PlaybackEngine {
             if spareSignature == signature, let s = spare.currentItem {
                 s.videoComposition = built.videoComposition
             }
-            if !isPlaying { refresh(at: time) }
+            if !isPlaying && shouldRefresh && !scrubActive { refresh(at: time) }
             return
         }
 
@@ -327,6 +327,7 @@ final class PlaybackEngine {
     /// Picture and sound start together, a moment from now (time for the sound to be read and queued).
     func play() {
         guard player.currentItem != nil else { return }
+        endScrubFrames()
         if isSeeking {
             // Wherever the seek lands, the sound joins it there.
             player.playImmediately(atRate: 1)
@@ -744,10 +745,9 @@ final class PlaybackEngine {
     /// Pulls the newest decoded frame, if one arrived since the last call.
     func pullFrame() -> CVPixelBuffer? {
         if let at = swapAt, CACurrentMediaTime() >= at { swapToSpare() }
-        if stillShowing {
-            // While a trim/hover still is held up, keep draining the live player quietly in the background
-            // so `lastPlayerFrame`, `shownTime`, and loop/retiring state stay fresh for an instant return
-            // on release — never flash a live playback frame over the still.
+        if stillShowing || scrubActive {
+            // While a trim/hover still or live scrub frame is held up, keep draining the player quietly
+            // in the background so stale in-flight seek frames never flash over the current scrub frame.
             if let output = videoOutput, take(from: output, display: false) != nil {
                 lastTaken = CACurrentMediaTime()
                 retire()
@@ -758,6 +758,7 @@ final class PlaybackEngine {
             if let ready = scrubReady {
                 scrubReady = nil
                 lastFrame = ready.buffer
+                if scrubActive { shownTime = ready.time }
                 return ready.buffer
             }
             return nil
@@ -889,6 +890,7 @@ final class PlaybackEngine {
             default: continue
             }
         }
+        scrubActive = true
         scrubNext = (at, pictures, nil)
         drawScrubFrame()
         // The picture belongs here now: a seek still landing somewhere else (the one a pause makes) goes on to here
@@ -917,6 +919,9 @@ final class PlaybackEngine {
     /// A still went up (a trim's edge): when it ends, the player's last frame comes back, since
     /// nothing may have changed to make it draw a new one.
     private var stillShowing = false
+    /// A scrub frame (timeline scrub or live keyframe/curve drag) is currently owning the viewer until
+    /// `endScrubFrames()` hands back to `AVPlayer`, preventing late seek frames from flickering over it.
+    private var scrubActive = false
     private var lastPlayerFrame: CVPixelBuffer?
     private var restorePlayerFrame = false
 
@@ -930,6 +935,7 @@ final class PlaybackEngine {
     }
 
     func endScrubFrames() {
+        scrubActive = false
         scrubGeneration += 1
         scrubNext = nil
         scrubReady = nil
@@ -999,6 +1005,7 @@ final class PlaybackEngine {
         signature = nil
         isSeeking = false
         stillShowing = false
+        scrubActive = false
         restorePlayerFrame = false
         lastFrame = nil
         lastPlayerFrame = nil

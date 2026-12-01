@@ -1107,12 +1107,12 @@ final class EditorModel: ObservableObject {
         rebuildNow()
     }
 
-    private func rebuildNow() {
+    private func rebuildNow(refreshPlayer: Bool = true) {
         guard rebuildPending else { return }
         rebuildPending = false
         if isBackground { rebuildOnWake = true; return }
         lastRebuild = CACurrentMediaTime()
-        engine.rebuild(project: project, media: media, at: playhead)
+        engine.rebuild(project: project, media: media, at: playhead, refresh: refreshPlayer)
         // Defer full-timeline AudioScrubber re-rendering while actively playing so mute/solo/live edits
         // don't spin up a background full-length audio decode competing with playback.
         if audioScrub, !isPlaying { scrubber.prepare(project: project, media: media) }
@@ -1362,9 +1362,27 @@ final class EditorModel: ObservableObject {
         playhead = max(0, project.snapFrame(time))
         // A frame from the made-ahead ones at once if they're there; the player's own seek otherwise.
         if !engine.showScrubFrame(at: playhead, cache: media.scrubCache) {
+            engine.endScrubFrames()
             engine.seek(to: playhead, fast: true)
         }
         settleSoon()
+    }
+
+    /// Live-previews a paused edit at `time` (used while dragging keyframe/ramp graph dots): refreshes
+    /// `engine.instruction` without kicking off a competing `AVPlayer` seek, and keeps the viewer on a
+    /// single rendering pipeline throughout the drag so slow drags never flicker between two values.
+    func previewAt(_ time: Double) {
+        skimTime = nil
+        settleWork?.cancel()
+        guard !isPlaying else { return }
+        let target = max(0, project.snapFrame(time))
+        let moved = abs(target - playhead) > 1e-6
+        playhead = target
+        rebuildNow(refreshPlayer: false)
+        if !engine.showScrubFrame(at: playhead, cache: media.scrubCache) {
+            engine.endScrubFrames()
+            engine.seek(to: playhead, fast: moved)
+        }
     }
 
     private var settleWork: DispatchWorkItem?

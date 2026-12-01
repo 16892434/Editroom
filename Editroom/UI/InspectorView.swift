@@ -316,6 +316,8 @@ struct InspectorView: View {
                                 if let back = rampPlayhead {
                                     rampPlayhead = nil
                                     model.seek(to: back)
+                                } else if !model.isPlaying {
+                                    model.seek(to: model.playhead)
                                 }
                             }
                         }, onChange: { shape, focus in
@@ -330,7 +332,7 @@ struct InspectorView: View {
                             // (never while playing, which would stop playback).
                             if let focus, !model.isPlaying, let c = model.project.clips.first(where: { $0.id == first.id }) {
                                 if rampPlayhead == nil { rampPlayhead = model.playhead }
-                                model.scrub(to: SpeedRampGraph.time(of: focus, in: c))
+                                model.previewAt(SpeedRampGraph.time(of: focus, in: c))
                             }
                         }, onSet: { shape in
                             let sticky = model.sticky
@@ -755,15 +757,15 @@ struct InspectorView: View {
                     if !began {
                         model.commitLive()
                         if let back = zoomPlayhead { zoomPlayhead = nil; model.seek(to: back) }
+                        else if !model.isPlaying { model.seek(to: model.playhead) }
                     }
                 }, onChange: { z, scale, focus in
                     model.live(autoCommit: false) { p in apply(z, scale, &p) }
                     // The playhead and viewer follow the dot being dragged (never while playing), showing the
-                    // new curve there, not the one from before the drag moved.
+                    // new curve there without competing AVPlayer seeks or mid-drag settle flips.
                     if let focus, !model.isPlaying {
-                        model.flushRebuild()
                         if zoomPlayhead == nil { zoomPlayhead = model.playhead }
-                        model.scrub(to: c.start + focus)
+                        model.previewAt(c.start + focus)
                     }
                 }, onSet: { z in
                     model.mutate { p in apply(z, nil, &p) }
@@ -812,14 +814,14 @@ struct InspectorView: View {
                               if !began {
                                   model.commitLive()
                                   if let back = zoomPlayhead { zoomPlayhead = nil; model.seek(to: back) }
+                                  else if !model.isPlaying { model.seek(to: model.playhead) }
                               }
                           },
                           onChange: { m, target, focus in
                               model.live(autoCommit: false) { p in applyX(m, target, &p) }
                               if let focus, !model.isPlaying {
-                                  model.flushRebuild()
                                   if zoomPlayhead == nil { zoomPlayhead = model.playhead }
-                                  model.scrub(to: c.start + focus)
+                                  model.previewAt(c.start + focus)
                               }
                           },
                           onSet: { m in
@@ -863,14 +865,14 @@ struct InspectorView: View {
                               if !began {
                                   model.commitLive()
                                   if let back = zoomPlayhead { zoomPlayhead = nil; model.seek(to: back) }
+                                  else if !model.isPlaying { model.seek(to: model.playhead) }
                               }
                           },
                           onChange: { m, target, focus in
                               model.live(autoCommit: false) { p in applyY(m, target, &p) }
                               if let focus, !model.isPlaying {
-                                  model.flushRebuild()
                                   if zoomPlayhead == nil { zoomPlayhead = model.playhead }
-                                  model.scrub(to: c.start + focus)
+                                  model.previewAt(c.start + focus)
                               }
                           },
                           onSet: { m in
