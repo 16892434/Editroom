@@ -126,13 +126,14 @@ final class PlaybackEngine {
             dropSpare()
             signature = nil
             videoKey = nil
+            instruction = nil
             duration = 0
             isSeeking = false
             // Nothing to show: the last picture goes too, so a viewer that appears now (Magic starting, full
             // screen) is black rather than showing what was there before.
             lastFrame = nil
             lastPlayerFrame = nil
-            scrubReady = nil
+            endScrubFrames()
             return
         }
 
@@ -154,11 +155,12 @@ final class PlaybackEngine {
             dropSpare()
             signature = nil
             videoKey = nil
+            instruction = nil
             duration = 0
             isSeeking = false
             lastFrame = nil
             lastPlayerFrame = nil
-            scrubReady = nil
+            endScrubFrames()
             return
         }
         videoKey = newVideoKey
@@ -889,7 +891,7 @@ final class PlaybackEngine {
     /// Shows the frame at `t` composited from made-ahead frames, if every video layer showing then has
     /// them. False when it can't (the player's seek has to do).
     func showScrubFrame(at t: Double, cache: ScrubCache) -> Bool {
-        guard let instruction, !isPlaying else { return false }
+        guard let instruction, duration > 0, !isPlaying else { return false }
         let at = clamp(t) + 1e-4
         var pictures: [Int: CIImage] = [:]
         for (i, layer) in instruction.layers.enumerated() where at >= layer.start && at < layer.end {
@@ -1024,15 +1026,14 @@ final class PlaybackEngine {
         dropSpare()
         retire()
         signature = nil
+        instruction = nil
+        duration = 0
         isSeeking = false
         stillShowing = false
-        scrubActive = false
-        releaseScrubOnSeek = false
+        endScrubFrames()
         restorePlayerFrame = false
         lastFrame = nil
         lastPlayerFrame = nil
-        scrubReady = nil
-        scrubNext = nil
         scrubPool = nil
         scrubPoolSize = .zero
     }

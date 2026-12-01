@@ -1273,7 +1273,7 @@ final class EditorModel: ObservableObject {
             }
             return
         }
-        guard skimming, !isPlaying else { return }
+        guard skimming, !isPlaying, project.duration > 0 else { return }
         let time = min(max(0, project.snapFrame(t)), project.duration)
         guard time != skimTime else { return }
         skimTime = time
