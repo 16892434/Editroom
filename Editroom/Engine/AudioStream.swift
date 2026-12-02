@@ -501,7 +501,9 @@ final class AudioStream: @unchecked Sendable {
     }
 
     /// Starts the sound at timeline time `t`, heard from host time `host` (the picture starts then too).
-    func start(at t: Double, host: CMTime) {
+    /// `onHostReady` is invoked with the actual `startHost` passed to `synchronizer.setRate(1, ...)` so the
+    /// picture player can lock onto the exact same host time even if cold audio decoding pushed `startHost` forward.
+    func start(at t: Double, host: CMTime, onHostReady: (@Sendable (CMTime) -> Void)? = nil) {
         // Synchronously invalidate the previous playback generation before hopping to `queue` so
         // `timelineTime(atHost:)` can never return a stale time from a prior playback session while
         // `queue` is still draining or decoding the new start position.
@@ -538,6 +540,7 @@ final class AudioStream: @unchecked Sendable {
                     $0.playing = true
                     $0.stretches = self.stretches
                 }
+                onHostReady?(startHost)
                 if !self.timerRunning, let t = self.timer {
                     self.timerRunning = true
                     t.resume()
@@ -585,6 +588,7 @@ final class AudioStream: @unchecked Sendable {
                 $0.playing = true
                 $0.stretches = self.stretches
             }
+            onHostReady?(startHost)
             if !self.timerRunning, let t = self.timer {
                 self.timerRunning = true
                 t.resume()

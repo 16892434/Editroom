@@ -27,6 +27,8 @@ final class PlaybackEngine {
     private var seekStartedAt = 0.0
     private var seekRetryCount = 0
     private var lastPausedAt = 0.0
+    private var playToken: UInt64 = 0
+    private var awaitingAudioStart = false
     private var scheduledStart: (time: Double, host: CMTime, needsSync: Bool)?
     private var targetTime: Double = 0
     private var endObserver: NSObjectProtocol?
@@ -59,14 +61,14 @@ final class PlaybackEngine {
         if let clock = audio.clock { p.sourceClock = clock }
     }
 
-    var isPlaying: Bool { player.rate != 0 || afterSeek == .startPlayback }
+    var isPlaying: Bool { player.rate != 0 || afterSeek == .startPlayback || awaitingAudioStart }
     /// True only while `AVPlayer` itself is actively advancing (excludes waiting for an in-flight seek before Play).
     private var playerRunning: Bool { player.rate != 0 }
     /// A seek is still on its way (testing).
     var seekInFlight: Bool { isSeeking }
 
     var currentTime: Double {
-        if isSeeking { return targetTime }
+        if isSeeking || awaitingAudioStart { return targetTime }
         let raw = player.currentTime().seconds
         if let s = scheduledStart {
             let nowHost = CMClockGetTime(CMClockGetHostTimeClock())
@@ -350,7 +352,9 @@ final class PlaybackEngine {
     /// The new edit becomes the player's at once, at `time` (a seek, so a moment's pause while playing).
     private func install(_ item: AVPlayerItem, output: AVPlayerItemVideoOutput, signature: Int, at time: Double) {
         let wasRunning = playerRunning
-        let wasPendingPlay = afterSeek == .startPlayback
+        let wasPendingPlay = afterSeek == .startPlayback || awaitingAudioStart
+        playToken &+= 1
+        awaitingAudioStart = false
         scheduledStart = nil
         retire()
         dropSpare()
@@ -392,6 +396,9 @@ final class PlaybackEngine {
         let raw = player.currentTime().seconds
         let t = overrideTime.map { clamp($0) } ?? (raw.isFinite ? max(0, raw) : currentTime)
         if overrideTime != nil { targetTime = t }
+        playToken &+= 1
+        let token = playToken
+        awaitingAudioStart = false
         if hasAudio { AudioKeepAlive.shared.touch() }
         // CoreAudio's HAL pulls audio `outputLatency` ahead of when it's heard, so `host` must always be
         // at least `outputLatency` in the future or the opening transient at `t` gets clipped. When
@@ -400,16 +407,49 @@ final class PlaybackEngine {
         let lat = audio.outputLatency
         let keepAliveHot = AudioKeepAlive.shared.isWarm
         let dacIdle = !keepAliveHot && (CACurrentMediaTime() - lastPausedAt > 2.0)
-        let margin = audio.isPrimed(at: t) ? (dacIdle ? 0.035 : 0.014) : (dacIdle ? 0.045 : 0.025)
+        let primed = hasAudio && audio.isPrimed(at: t)
+        let margin = primed ? (dacIdle ? 0.035 : 0.014) : (dacIdle ? 0.045 : 0.025)
         let lead = lat + margin
         let host = CMTimeAdd(CMClockGetTime(CMClockGetHostTimeClock()), CMTime(seconds: lead, preferredTimescale: 1_000_000_000))
         audio.setLoop(loopSpan)
-        audio.start(at: t, host: host)
+
         // Passing `.invalid` when the decoder is already parked at `t` avoids an internal re-seek/preroll on large long-GOP files.
         let parked = raw.isFinite && abs(raw - t) <= 1.2 / max(fps, 1)
-        scheduledStart = (t, host, !parked)
-        lastSyncCheck = CACurrentMediaTime()
-        player.setRate(1, time: parked ? .invalid : CompositionBuilder.time(t), atHostTime: host)
+        if !hasAudio {
+            audio.start(at: t, host: host)
+            scheduledStart = (t, host, !parked)
+            lastSyncCheck = CACurrentMediaTime()
+            player.setRate(1, time: parked ? .invalid : CompositionBuilder.time(t), atHostTime: host)
+        } else if primed {
+            scheduledStart = (t, host, !parked)
+            lastSyncCheck = CACurrentMediaTime()
+            player.setRate(1, time: parked ? .invalid : CompositionBuilder.time(t), atHostTime: host)
+            audio.start(at: t, host: host) { [weak self] actualHost in
+                guard abs((actualHost - host).seconds) > 0.004 else { return }
+                Task { @MainActor [weak self] in
+                    guard let self, self.playToken == token else { return }
+                    self.scheduledStart = (t, actualHost, true)
+                    self.lastSyncCheck = CACurrentMediaTime()
+                    self.player.setRate(1, time: CompositionBuilder.time(t), atHostTime: actualHost)
+                }
+            }
+        } else {
+            // Cold audio start: decode opening PCM first, then launch AVPlayer at the exact `actualHost`
+            // `AudioStream` schedules (still `latency + 8ms` ahead) so picture and sound start locked together
+            // with zero drift and `checkSoundSync()` never has to yank the playhead backwards.
+            awaitingAudioStart = true
+            audio.start(at: t, host: host) { [weak self] actualHost in
+                Task { @MainActor [weak self] in
+                    guard let self, self.playToken == token else { return }
+                    self.awaitingAudioStart = false
+                    let cur = self.player.currentTime().seconds
+                    let stillParked = cur.isFinite && abs(cur - t) <= 1.2 / max(self.fps, 1)
+                    self.scheduledStart = (t, actualHost, !stillParked)
+                    self.lastSyncCheck = CACurrentMediaTime()
+                    self.player.setRate(1, time: stillParked ? .invalid : CompositionBuilder.time(t), atHostTime: actualHost)
+                }
+            }
+        }
     }
 
     private var primeWork: DispatchWorkItem?
@@ -436,7 +476,9 @@ final class PlaybackEngine {
     func pause() {
         player.pause()
         // Where it stopped is where the picture belongs now (frames from elsewhere are kept off; see `take`).
-        if !isSeeking { targetTime = clamp(currentTime) }
+        if !isSeeking && !awaitingAudioStart { targetTime = clamp(currentTime) }
+        playToken &+= 1
+        awaitingAudioStart = false
         scheduledStart = nil
         retire()
         cancelAudioPrime()
@@ -501,6 +543,8 @@ final class PlaybackEngine {
     func seek(to time: Double, fast: Bool = false) {
         settleHandoff()
         cancelAudioPrime()
+        playToken &+= 1
+        awaitingAudioStart = false
         scheduledStart = nil
         if stillShowing {
             stillShowing = false
@@ -510,6 +554,11 @@ final class PlaybackEngine {
             cancelAudioPrime()
             audio.stop()
             afterSeek = .startSound
+        } else if !fast, hasAudio, duration > 0 {
+            // Prime opening audio in parallel with AVPlayer's exact seek (e.g. Up/Down cut jumps) so
+            // pressing Play right away hits the warm/primed path with zero decode delay.
+            AudioKeepAlive.shared.touch()
+            audio.prime(at: clamp(time))
         }
         movePicture(to: time, fast: fast)
     }
@@ -645,6 +694,8 @@ final class PlaybackEngine {
     private func swapToSpare() {
         guard swapAt != nil else { return }
         swapAt = nil
+        playToken &+= 1
+        awaitingAudioStart = false
         scheduledStart = nil
         let handover = handingOff
         handingOff = false
@@ -1179,6 +1230,8 @@ final class PlaybackEngine {
         instruction = nil
         duration = 0
         isSeeking = false
+        playToken &+= 1
+        awaitingAudioStart = false
         scheduledStart = nil
         afterSeek = .none
         stillShowing = false
