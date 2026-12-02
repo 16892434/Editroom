@@ -239,7 +239,10 @@ private final class BarDrag {
     var length: CGFloat = 0
     var content: CGFloat = 0
     var start: CGFloat = 0
-    /// Screen-x of the playhead at drag start (or viewport centre if off-screen), held fixed while zooming.
+    /// Whether the playhead was inside the viewport when a zoom drag began (and which side if off-screen).
+    var playheadOnScreen = true
+    var playheadLeft = false
+    /// Screen-x of the playhead at drag start, held fixed while zooming when on-screen.
     var playheadAnchor: CGFloat = 0
     /// Thumb-length change per point of mouse travel while zooming with a grip.
     var zoomScale: CGFloat = 2
@@ -329,14 +332,13 @@ struct ZoomScrollBar: View {
                             }
                             d.pps = view.pps
                             d.scrollX = view.scrollX
-                            // Always zoom around the playhead: keep its current screen position when visible,
-                            // or centre on it if it was off-screen (matching Cmd+/- and pinch-to-zoom).
-                            // When the playhead sits on the far half from the dragged grip, scaling by 1/(1-t)
-                            // or 1/t keeps the grip moving 1:1 with the cursor; on the near half (or off-screen)
-                            // capping at 2 keeps zoom speed smooth instead of accelerating toward infinity.
+                            // Anchor on the playhead when it's visible; if it's off-screen, never snap to it —
+                            // zooming out expands smoothly toward the playhead and zooming in stays on the current view.
                             let px0 = CGFloat(model.playhead) * view.pps - view.scrollX
                             let onScreen = px0 >= 0 && px0 <= view.viewWidth
-                            d.playheadAnchor = onScreen ? px0 : view.viewWidth / 2
+                            d.playheadOnScreen = onScreen
+                            d.playheadLeft = px0 < 0
+                            d.playheadAnchor = px0
                             if onScreen {
                                 let t = px0 / max(1, view.viewWidth)
                                 if d.part == 2 {
@@ -358,9 +360,35 @@ struct ZoomScrollBar: View {
                             let grow = d.part == 2 ? dx : -dx
                             let startLen = view.viewWidth / d.pps / extent * w
                             let minLen = view.viewWidth / TimelineViewState.maxPPS / extent * w
-                            let newLen = max(minLen, min(w, startLen + grow * d.zoomScale))
+                            let scale: CGFloat
+                            if d.playheadOnScreen {
+                                scale = d.zoomScale
+                            } else if grow > 0 {
+                                let sameSide = (d.playheadLeft && d.part == 0) || (!d.playheadLeft && d.part == 2)
+                                scale = sameSide ? 1 : 1.5
+                            } else {
+                                scale = 2
+                            }
+                            let newLen = max(minLen, min(w, startLen + grow * scale))
                             let pps = view.viewWidth / (newLen / w * extent)
-                            model.setView(pps: pps, scrollX: CGFloat(model.playhead) * pps - d.playheadAnchor)
+                            let scrollX: CGFloat
+                            if d.playheadOnScreen {
+                                scrollX = CGFloat(model.playhead) * pps - d.playheadAnchor
+                            } else if grow > 0 {
+                                // Expand smoothly toward the off-screen playhead without snapping to it.
+                                if d.playheadLeft {
+                                    let endTime = (d.scrollX + view.viewWidth) / d.pps
+                                    scrollX = endTime * pps - view.viewWidth
+                                } else {
+                                    let startTime = d.scrollX / d.pps
+                                    scrollX = startTime * pps
+                                }
+                            } else {
+                                // Zooming in while playhead is off-screen stays centred on the current view.
+                                let midTime = (d.scrollX + view.viewWidth / 2) / d.pps
+                                scrollX = midTime * pps - view.viewWidth / 2
+                            }
+                            model.setView(pps: pps, scrollX: scrollX)
                         }
                     }
                     .onEnded { _ in
