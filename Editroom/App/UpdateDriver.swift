@@ -152,10 +152,43 @@ import Sparkle
     func showUpdateReleaseNotes(with downloadData: SPUDownloadData) {}
     func showUpdateReleaseNotesFailedToDownloadWithError(_ error: any Error) {}
     func showUpdateNotFoundWithError(_ error: any Error, acknowledgement: @escaping () -> Void) {
-        standard.showUpdateNotFoundWithError(error, acknowledgement: acknowledgement)
+        standard.dismissUpdateInstallation()
+        let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Editroom"
+        let current = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        let nsError = error as NSError
+        let alert = EditroomAlert()
+        alert.icon = NSApp.applicationIconImage
+        if let suggestion = nsError.localizedRecoverySuggestion, !suggestion.isEmpty {
+            alert.messageText = nsError.localizedDescription
+            alert.informativeText = suggestion
+        } else {
+            alert.messageText = "You’re up to date!"
+            alert.informativeText = "\(name) \(current) is currently the newest version available."
+        }
+        alert.addButton(withTitle: "OK")
+        NSApp.activate()
+        DispatchQueue.main.async {
+            _ = alert.runModal()
+            acknowledgement()
+        }
     }
     func showUpdaterError(_ error: any Error, acknowledgement: @escaping () -> Void) {
-        standard.showUpdaterError(error, acknowledgement: acknowledgement)
+        standard.dismissUpdateInstallation()
+        let nsError = error as NSError
+        let alert = EditroomAlert()
+        alert.icon = NSApp.applicationIconImage
+        alert.alertStyle = .warning
+        alert.messageText = "Update Error!"
+        let parts = [nsError.localizedDescription, nsError.localizedRecoverySuggestion]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+        alert.informativeText = parts.joined(separator: "\n")
+        alert.addButton(withTitle: "OK")
+        NSApp.activate()
+        DispatchQueue.main.async {
+            _ = alert.runModal()
+            acknowledgement()
+        }
     }
     func showDownloadInitiated(cancellation: @escaping () -> Void) { standard.showDownloadInitiated(cancellation: cancellation) }
     func showDownloadDidReceiveExpectedContentLength(_ expectedContentLength: UInt64) {
@@ -164,7 +197,21 @@ import Sparkle
     func showDownloadDidReceiveData(ofLength length: UInt64) { standard.showDownloadDidReceiveData(ofLength: length) }
     func showDownloadDidStartExtractingUpdate() { standard.showDownloadDidStartExtractingUpdate() }
     func showExtractionReceivedProgress(_ progress: Double) { standard.showExtractionReceivedProgress(progress) }
-    func showReady(toInstallAndRelaunch reply: @escaping (SPUUserUpdateChoice) -> Void) { standard.showReady(toInstallAndRelaunch: reply) }
+    func showReady(toInstallAndRelaunch reply: @escaping (SPUUserUpdateChoice) -> Void) {
+        standard.dismissUpdateInstallation()
+        let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Editroom"
+        let alert = EditroomAlert()
+        alert.icon = NSApp.applicationIconImage
+        alert.messageText = "Ready to Install"
+        alert.informativeText = "A new version of \(name) is ready to install."
+        alert.addButton(withTitle: "Install and Relaunch")
+        alert.addButton(withTitle: "Later")
+        NSApp.activate()
+        DispatchQueue.main.async {
+            let response = alert.runModal()
+            reply(response == .alertFirstButtonReturn ? .install : .dismiss)
+        }
+    }
     func showInstallingUpdate(withApplicationTerminated applicationTerminated: Bool, retryTerminatingApplication: @escaping () -> Void) {
         standard.showInstallingUpdate(withApplicationTerminated: applicationTerminated, retryTerminatingApplication: retryTerminatingApplication)
     }
