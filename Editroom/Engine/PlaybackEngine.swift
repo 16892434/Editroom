@@ -24,6 +24,7 @@ final class PlaybackEngine {
     private var signature: Int?
     private var isSeeking = false
     private var seekStartedAt = 0.0
+    private var lastPausedAt = 0.0
     private var targetTime: Double = 0
     private var endObserver: NSObjectProtocol?
 
@@ -332,7 +333,7 @@ final class PlaybackEngine {
     }
 
     /// Picture and sound start together, a moment from now (time for the sound to be read and queued).
-    func play() {
+    func play(from overrideTime: Double? = nil) {
         guard player.currentItem != nil else { return }
         cancelAudioPrime()
         endScrubFrames()
@@ -347,22 +348,20 @@ final class PlaybackEngine {
             return
         }
         let raw = player.currentTime().seconds
-        let t = raw.isFinite ? max(0, raw) : currentTime
-        // When audio is already pre-primed at `t` (the common case after pause/seek), opening PCM buffers
-        // are already sitting in CoreAudio's queue so wired/built-in outputs need only a tiny 12ms margin.
-        // Bluetooth devices (>80ms radio delay) keep their output latency so the first syllables aren't clipped.
+        let t = overrideTime.map { clamp($0) } ?? (raw.isFinite ? max(0, raw) : currentTime)
+        if overrideTime != nil { targetTime = t }
+        // CoreAudio's HAL pulls audio `outputLatency` ahead of when it's heard, so `host` must always be
+        // at least `outputLatency` in the future or the opening transient at `t` gets clipped. After a few
+        // seconds of silence macOS also idles the built-in speaker DAC, needing ~10ms extra to wake cleanly.
         let lat = audio.outputLatency
-        let lead: Double
-        if audio.isPrimed(at: t) {
-            lead = lat > 0.08 ? lat + 0.015 : 0.012
-        } else {
-            lead = lat > 0.08 ? lat + 0.035 : 0.030
-        }
+        let dacIdle = CACurrentMediaTime() - lastPausedAt > 2.0
+        let margin = audio.isPrimed(at: t) ? (dacIdle ? 0.022 : 0.012) : (dacIdle ? 0.035 : 0.025)
+        let lead = lat + margin
         let host = CMTimeAdd(CMClockGetTime(CMClockGetHostTimeClock()), CMTime(seconds: lead, preferredTimescale: 1_000_000_000))
         audio.setLoop(loopSpan)
         audio.start(at: t, host: host)
         // Passing `.invalid` when the decoder is already parked at `t` avoids an internal re-seek/preroll on large long-GOP files.
-        let parked = raw.isFinite && abs(raw - targetTime) <= 1.2 / max(fps, 1)
+        let parked = raw.isFinite && abs(raw - t) <= 1.2 / max(fps, 1)
         player.setRate(1, time: parked ? .invalid : CompositionBuilder.time(t), atHostTime: host)
     }
 
@@ -373,8 +372,8 @@ final class PlaybackEngine {
         primeWork = nil
     }
 
-    /// Pre-primes `AudioStream` at `time` shortly after pausing, seeking, or rebuilding while paused.
-    private func scheduleAudioPrime(at time: Double, delay: Double = 0.04) {
+    /// Pre-primes `AudioStream` at `time` shortly after pausing, seeking, scrubbing, or rebuilding while paused.
+    func scheduleAudioPrime(at time: Double, delay: Double = 0.035) {
         cancelAudioPrime()
         guard !isPlaying, duration > 0 else { return }
         let target = clamp(time)
@@ -393,6 +392,7 @@ final class PlaybackEngine {
         retire()
         cancelAudioPrime()
         audio.stop()
+        lastPausedAt = CACurrentMediaTime()
         afterSeek = .none
         settleHandoff()
         cancelSwap()

@@ -529,8 +529,12 @@ final class AudioStream: @unchecked Sendable {
                 lane.feed = self.makeFeed(lane, from: start, offset: .zero, lead: Self.startLead)
             }
             self.pump(until: start + self.latency + Self.ahead)
+            // Never start the clock closer than `latency + 8ms` after decode finishes, or CoreAudio's HAL
+            // render callback will already be past `start` and clip the opening audio transient.
+            let minHost = CMClockGetTime(CMClockGetHostTimeClock()) + self.latency + CMTime(seconds: 0.008, preferredTimescale: 1_000_000_000)
+            let startHost = CMTimeMaximum(host, minHost)
             // Render time is timeline time at the start.
-            self.synchronizer.setRate(1, time: start, atHostTime: host)
+            self.synchronizer.setRate(1, time: start, atHostTime: startHost)
             self.playing = true
             self.syncLock.withLock {
                 $0.playing = true

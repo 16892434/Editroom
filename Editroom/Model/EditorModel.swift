@@ -1133,7 +1133,7 @@ final class EditorModel: ObservableObject {
         lastTick = CACurrentMediaTime()
         if startOnTick {
             startOnTick = false
-            if isPlaying { engine.play() }
+            if isPlaying { engine.play(from: playhead) }
         }
         if isPlaying {
             let dur = project.duration
@@ -1319,7 +1319,7 @@ final class EditorModel: ObservableObject {
         if onScreen, CACurrentMediaTime() - lastTick > 0.1 {
             startOnTick = true
         } else {
-            engine.play()
+            engine.play(from: playhead)
         }
         isPlaying = true
     }
@@ -1369,6 +1369,9 @@ final class EditorModel: ObservableObject {
         if !engine.showScrubFrame(at: playhead, cache: media.scrubCache) {
             engine.endScrubFrames()
             engine.seek(to: playhead, fast: true)
+        } else {
+            // Prime audio directly at the scrubbed playhead so pressing Play right after scrubbing is already ready.
+            engine.scheduleAudioPrime(at: playhead, delay: 0.035)
         }
         settleSoon()
     }
