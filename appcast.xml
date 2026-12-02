@@ -3,17 +3,16 @@
   <channel>
     <title>Editroom</title>
     <item>
-      <title>Version 1.2.4</title>
-      <pubDate>Tue, 01 Dec 2026 23:37:43 +0000</pubDate>
-      <sparkle:version>25</sparkle:version>
-      <sparkle:shortVersionString>1.2.4</sparkle:shortVersionString>
+      <title>Version 1.2.5</title>
+      <pubDate>Wed, 02 Dec 2026 01:53:07 +0000</pubDate>
+      <sparkle:version>26</sparkle:version>
+      <sparkle:shortVersionString>1.2.5</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-      <link>https://github.com/robbietilton/Editroom/releases/tag/v1.2.4</link>
-      <changes><![CDATA[Instant audio playback when pressing Play (pre-primed while paused)
-Opening a project now fits the entire timeline in view
-Fixed a rare viewer freeze when starting playback after hovering media thumbnails
-Fixed live trim release briefly flashing an earlier clip instead of the current playhead frame]]></changes>
-      <enclosure url="https://github.com/robbietilton/Editroom/releases/download/v1.2.4/Editroom.dmg" sparkle:edSignature="8FhizYrrq/jGj+MB7WgjIMrK/Pv3dvgeugdt3AUxWx3dLNCaQ3kJj1WBwsIJgFuEx4nAZahde5sxzQ/vG6nVAA==" length="13616530" type="application/octet-stream"/>
+      <link>https://github.com/robbietilton/Editroom/releases/tag/v1.2.5</link>
+      <changes><![CDATA[Fixed opening audio frames getting clipped when pressing Play after pausing or scrubbing, including on Apple Studio Display and external speakers
+Fixed the playhead and viewer briefly jumping back when jumping to a cut (Up/Down) and immediately pressing Play
+Improved audio/video start synchronization so picture and sound launch together cleanly on busy timelines]]></changes>
+      <enclosure url="https://github.com/robbietilton/Editroom/releases/download/v1.2.5/Editroom.dmg" sparkle:edSignature="//AdF2+mXWjMAbiB/oBkrI434DXYUH/bfHeG4CjkrZxwmMiSY9hyb34soxODyAqhiTylf6KFlqHl8FVf44ybAQ==" length="13643412" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>
