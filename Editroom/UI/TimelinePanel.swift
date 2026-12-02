@@ -239,7 +239,10 @@ private final class BarDrag {
     var length: CGFloat = 0
     var content: CGFloat = 0
     var start: CGFloat = 0
-    var mirror: CGFloat = 1
+    /// Screen-x of the playhead at drag start (or viewport centre if off-screen), held fixed while zooming.
+    var playheadAnchor: CGFloat = 0
+    /// Thumb-length change per point of mouse travel while zooming with a grip.
+    var zoomScale: CGFloat = 2
     /// What sat in the middle of the timeline when a row-zoom drag began.
     var anchor: (fixed: CGFloat, rows: CGFloat) = (0, 0)
 }
@@ -326,28 +329,38 @@ struct ZoomScrollBar: View {
                             }
                             d.pps = view.pps
                             d.scrollX = view.scrollX
-                            // Zoom around the playhead: the far edge moves just enough to hold the playhead
-                            // where it is on screen. With the playhead at the far edge that edge doesn't move
-                            // at all; with it in the middle both edges move equally. If the playhead is off
-                            // screen, or nearer the grip being dragged, fall back to the middle of the view.
-                            let t = (CGFloat(model.playhead) * view.pps - view.scrollX) / max(1, view.viewWidth)
-                            if d.part == 2, t >= 0, t <= 0.5 { d.mirror = t / (1 - t) }
-                            else if d.part == 0, t >= 0.5, t <= 1 { d.mirror = (1 - t) / t }
-                            else { d.mirror = 1 }
+                            // Always zoom around the playhead: keep its current screen position when visible,
+                            // or centre on it if it was off-screen (matching Cmd+/- and pinch-to-zoom).
+                            // When the playhead sits on the far half from the dragged grip, scaling by 1/(1-t)
+                            // or 1/t keeps the grip moving 1:1 with the cursor; on the near half (or off-screen)
+                            // capping at 2 keeps zoom speed smooth instead of accelerating toward infinity.
+                            let px0 = CGFloat(model.playhead) * view.pps - view.scrollX
+                            let onScreen = px0 >= 0 && px0 <= view.viewWidth
+                            d.playheadAnchor = onScreen ? px0 : view.viewWidth / 2
+                            if onScreen {
+                                let t = px0 / max(1, view.viewWidth)
+                                if d.part == 2 {
+                                    d.zoomScale = t <= 0.5 ? 1 / max(0.5, 1 - t) : 2
+                                } else if d.part == 0 {
+                                    d.zoomScale = t >= 0.5 ? 1 / max(0.5, t) : 2
+                                }
+                            } else {
+                                d.zoomScale = 2
+                            }
                             drag = d
                             hot = d.part
                         }
                         let dx = v.translation.width
                         if d.part == 1 {
                             model.setView(scrollX: d.scrollX + dx / w * extent * d.pps)
-                        } else {
-                            // The grip stays under the mouse and the other end mirrors it.
-                            let a0 = d.scrollX / d.pps / extent * w
-                            let e = gripDrag(part: d.part, start: a0, end: a0 + view.viewWidth / d.pps / extent * w, move: dx, bar: w,
-                                             minLength: view.viewWidth / TimelineViewState.maxPPS / extent * w, maxLength: w,
-                                             mirror: d.mirror)
-                            let pps = view.viewWidth / ((e.end - e.start) / w * extent)
-                            model.setView(pps: pps, scrollX: e.start / w * extent * pps)
+                        } else if abs(dx) > 0.5 {
+                            view.needsInitialFit = false
+                            let grow = d.part == 2 ? dx : -dx
+                            let startLen = view.viewWidth / d.pps / extent * w
+                            let minLen = view.viewWidth / TimelineViewState.maxPPS / extent * w
+                            let newLen = max(minLen, min(w, startLen + grow * d.zoomScale))
+                            let pps = view.viewWidth / (newLen / w * extent)
+                            model.setView(pps: pps, scrollX: CGFloat(model.playhead) * pps - d.playheadAnchor)
                         }
                     }
                     .onEnded { _ in
