@@ -1,5 +1,7 @@
 import AVFoundation
 import Accelerate
+import AppKit
+import AudioToolbox
 import CoreAudio
 import os
 
@@ -21,6 +23,8 @@ final class AudioStream: @unchecked Sendable {
 
     /// Snapshot of playback state and stretch map for lock-free main-thread `timelineTime(atHost:)`.
     private struct SyncState {
+        var generation: UInt64 = 0
+        var primeGeneration: UInt64 = 0
         var playing = false
         var stretches: [(render: CMTime, offset: CMTime)] = []
         var primedTime: Double?
@@ -118,8 +122,22 @@ final class AudioStream: @unchecked Sendable {
         let frames: UInt32 = get(device, kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput, 0)
             + get(device, kAudioDevicePropertySafetyOffset, kAudioObjectPropertyScopeOutput, 0)
             + get(device, kAudioDevicePropertyBufferFrameSize, kAudioObjectPropertyScopeGlobal, 0)
-        let stream: AudioStreamID = get(device, kAudioDevicePropertyStreams, kAudioObjectPropertyScopeOutput, AudioStreamID(0))
-        let streamFrames: UInt32 = stream == 0 ? 0 : get(stream, kAudioStreamPropertyLatency, kAudioObjectPropertyScopeGlobal, 0)
+        // Read all output streams (multi-stream devices like Apple Studio Display can expose >1 stream)
+        // and take the highest stream latency so we never under-report hardware output delay.
+        var streamAddr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams,
+                                                    mScope: kAudioObjectPropertyScopeOutput,
+                                                    mElement: kAudioObjectPropertyElementMain)
+        var dataSize: UInt32 = 0
+        var streamFrames: UInt32 = 0
+        if AudioObjectGetPropertyDataSize(device, &streamAddr, 0, nil, &dataSize) == noErr, dataSize >= MemoryLayout<AudioStreamID>.size {
+            let count = Int(dataSize) / MemoryLayout<AudioStreamID>.size
+            var streams = [AudioStreamID](repeating: 0, count: count)
+            if AudioObjectGetPropertyData(device, &streamAddr, 0, nil, &dataSize, &streams) == noErr {
+                for s in streams where s != 0 {
+                    streamFrames = max(streamFrames, get(s, kAudioStreamPropertyLatency, kAudioObjectPropertyScopeGlobal, 0))
+                }
+            }
+        }
         return min(1, Double(frames + streamFrames) / rate)
     }
 
@@ -423,7 +441,12 @@ final class AudioStream: @unchecked Sendable {
     /// Pre-decodes and enqueues the opening stretch of audio at `t` while paused (`rate == 0`) so
     /// pressing Play starts audio immediately on the next hardware cycle with zero decode delay.
     func prime(at t: Double) {
+        let (gen, pgen) = syncLock.withLock { state -> (UInt64, UInt64) in
+            state.primeGeneration &+= 1
+            return (state.generation, state.primeGeneration)
+        }
         queue.async {
+            guard self.syncLock.withLock({ $0.generation == gen && $0.primeGeneration == pgen }) else { return }
             guard !self.playing, let comp = self.composition else { return }
             let start = CompositionBuilder.time(t)
             guard start < self.duration else { return }
@@ -456,8 +479,12 @@ final class AudioStream: @unchecked Sendable {
                 lane.feed = self.makeFeed(lane, from: start, offset: .zero, lead: Self.startLead)
             }
             self.pump(until: start + self.latency + Self.ahead)
+            guard self.syncLock.withLock({ $0.generation == gen && $0.primeGeneration == pgen }) else { return }
             self.primed = PrimedState(time: start, compositionID: compID, duration: self.duration)
-            self.syncLock.withLock { $0.primedTime = start.seconds }
+            self.syncLock.withLock {
+                guard $0.generation == gen && $0.primeGeneration == pgen else { return }
+                $0.primedTime = start.seconds
+            }
         }
     }
 
@@ -475,23 +502,39 @@ final class AudioStream: @unchecked Sendable {
 
     /// Starts the sound at timeline time `t`, heard from host time `host` (the picture starts then too).
     func start(at t: Double, host: CMTime) {
+        // Synchronously invalidate the previous playback generation before hopping to `queue` so
+        // `timelineTime(atHost:)` can never return a stale time from a prior playback session while
+        // `queue` is still draining or decoding the new start position.
+        let gen = syncLock.withLock { state -> UInt64 in
+            state.generation &+= 1
+            state.playing = false
+            state.stretches = []
+            state.primedTime = nil
+            return state.generation
+        }
         queue.async {
+            guard self.syncLock.withLock({ $0.generation == gen }) else { return }
             let start = CompositionBuilder.time(t)
             let compID = self.composition.map(ObjectIdentifier.init)
-            let usePrimed = !self.playing && self.primed.map {
-                abs(($0.time - start).seconds) < 0.002
-                    && $0.compositionID == compID
-                    && $0.duration == self.duration
-            } ?? false
+            let usePrimed = !self.playing
+                && !self.lanes.values.contains(where: { $0.renderer.status == .failed })
+                && (self.primed.map {
+                    abs(($0.time - start).seconds) < 0.002
+                        && $0.compositionID == compID
+                        && $0.duration == self.duration
+                } ?? false)
             self.primed = nil
-            self.syncLock.withLock { $0.primedTime = nil }
+            AudioKeepAlive.shared.setPlaying(true)
 
             if usePrimed {
                 // Opening audio buffers are already sitting in CoreAudio's queue — just start the clock!
-                self.synchronizer.setRate(1, time: start, atHostTime: host)
+                let minHost = CMClockGetTime(CMClockGetHostTimeClock()) + self.latency + CMTime(seconds: 0.008, preferredTimescale: 1_000_000_000)
+                let startHost = CMTimeMaximum(host, minHost)
+                self.synchronizer.setRate(1, time: start, atHostTime: startHost)
                 self.playing = true
                 self.stretches = [(start, .zero)]
                 self.syncLock.withLock {
+                    guard $0.generation == gen else { return }
                     $0.playing = true
                     $0.stretches = self.stretches
                 }
@@ -529,6 +572,7 @@ final class AudioStream: @unchecked Sendable {
                 lane.feed = self.makeFeed(lane, from: start, offset: .zero, lead: Self.startLead)
             }
             self.pump(until: start + self.latency + Self.ahead)
+            guard self.syncLock.withLock({ $0.generation == gen }) else { return }
             // Never start the clock closer than `latency + 8ms` after decode finishes, or CoreAudio's HAL
             // render callback will already be past `start` and clip the opening audio transient.
             let minHost = CMClockGetTime(CMClockGetHostTimeClock()) + self.latency + CMTime(seconds: 0.008, preferredTimescale: 1_000_000_000)
@@ -537,6 +581,7 @@ final class AudioStream: @unchecked Sendable {
             self.synchronizer.setRate(1, time: start, atHostTime: startHost)
             self.playing = true
             self.syncLock.withLock {
+                guard $0.generation == gen else { return }
                 $0.playing = true
                 $0.stretches = self.stretches
             }
@@ -549,6 +594,15 @@ final class AudioStream: @unchecked Sendable {
     }
 
     func stop() {
+        // Synchronously clear `playing` so `timelineTime(atHost:)` returns nil immediately even if `queue`
+        // is busy decoding from the prior playback session.
+        syncLock.withLock { state in
+            state.generation &+= 1
+            state.playing = false
+            state.stretches = []
+            state.primedTime = nil
+        }
+        AudioKeepAlive.shared.setPlaying(false)
         queue.async {
             self.playing = false
             self.primed = nil
@@ -584,11 +638,6 @@ final class AudioStream: @unchecked Sendable {
                 lane.readEnd = nil
             }
             self.stretches = []
-            self.syncLock.withLock {
-                $0.playing = false
-                $0.stretches = []
-                $0.primedTime = nil
-            }
         }
     }
 
@@ -856,5 +905,255 @@ final class AudioStream: @unchecked Sendable {
         CMSampleBufferCreateCopyWithNewTiming(allocator: nil, sampleBuffer: buffer, sampleTimingEntryCount: count,
                                               sampleTimingArray: &timing, sampleBufferOut: &out)
         return out
+    }
+}
+
+/// Keeps CoreAudio's default output device IOProc and external USB/Thunderbolt speaker DSPs
+/// (such as Apple Studio Display, HDMI monitors, and USB DACs) awake while actively editing so
+/// pressing Play after pausing for several seconds never clips the opening frames of audio.
+/// Automatically shuts down when Editroom resigns active, when the Mac/display sleeps, or after
+/// 3 minutes of paused inactivity so macOS system sleep and Bluetooth handoff work normally.
+final class AudioKeepAlive: @unchecked Sendable {
+    static let shared = AudioKeepAlive()
+
+    private struct RenderState {
+        var phase: Float = 0
+        var lock = os_unfair_lock()
+        var playing = false
+    }
+
+    private struct Status {
+        var running = false
+        var startedAt = 0.0
+    }
+
+    private static let idleTimeout: TimeInterval = 180
+    private static let warmDuration: TimeInterval = 0.35
+
+    private let queue = DispatchQueue(label: "editroom.audio-keepalive", qos: .utility)
+    private let statusLock = OSAllocatedUnfairLock(initialState: Status())
+    private let renderState: UnsafeMutablePointer<RenderState>
+
+    // Owned strictly on `queue`.
+    private var unit: AudioUnit?
+    private var idleWork: DispatchWorkItem?
+    private var appActive = true
+    private var armed = false
+    private var playing = false
+    private var observers: [NSObjectProtocol] = []
+    private var deviceListener: AudioObjectPropertyListenerBlock?
+
+    /// True once the output device IOProc has been running long enough for external speaker amps
+    /// (e.g. Studio Display A13 DSP) to be fully awake and un-muted.
+    var isWarm: Bool {
+        statusLock.withLock { $0.running && (CACurrentMediaTime() - $0.startedAt) >= Self.warmDuration }
+    }
+
+    private init() {
+        renderState = UnsafeMutablePointer<RenderState>.allocate(capacity: 1)
+        renderState.initialize(to: RenderState())
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let active = NSApp?.isActive ?? true
+            self.queue.async {
+                self.appActive = active
+                if !active { self.stopUnit() }
+            }
+        }
+
+        let nc = NotificationCenter.default
+        let ws = NSWorkspace.shared.notificationCenter
+        observers.append(nc.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: nil) { [weak self] _ in
+            self?.queue.async {
+                guard let self else { return }
+                self.appActive = false
+                self.cancelIdleTimer()
+                self.stopUnit()
+            }
+        })
+        observers.append(nc.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: nil) { [weak self] _ in
+            self?.queue.async {
+                guard let self else { return }
+                self.appActive = true
+                if self.armed {
+                    self.startUnitIfNeeded()
+                    self.resetIdleTimer()
+                }
+            }
+        })
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
+            observers.append(ws.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                self?.queue.async {
+                    guard let self else { return }
+                    self.cancelIdleTimer()
+                    self.stopUnit()
+                }
+            })
+        }
+
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+                                              mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            guard let self else { return }
+            guard self.unit != nil else { return }
+            // Rebuild cleanly onto the newly selected default output device.
+            self.stopUnit()
+            if self.appActive && self.armed {
+                self.startUnitIfNeeded()
+            }
+        }
+        deviceListener = listener
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, queue, listener)
+    }
+
+    /// Signals active editing with audio (pause, scrub, seek, load, play): keeps the output device awake
+    /// while Editroom is in the foreground and resets the idle auto-stop timer.
+    func touch() {
+        queue.async {
+            self.armed = true
+            guard self.appActive else { return }
+            self.startUnitIfNeeded()
+            self.resetIdleTimer()
+        }
+    }
+
+    /// Suppresses the sub-audible keep-alive tone to exact digital zero while `AudioStream` is playing
+    /// real timeline audio, while keeping the output IOProc continuously alive across play/pause transitions.
+    func setPlaying(_ isPlaying: Bool) {
+        os_unfair_lock_lock(&renderState.pointee.lock)
+        renderState.pointee.playing = isPlaying
+        os_unfair_lock_unlock(&renderState.pointee.lock)
+        queue.async {
+            self.playing = isPlaying
+            if isPlaying {
+                self.cancelIdleTimer()
+            } else if self.armed && self.appActive {
+                self.startUnitIfNeeded()
+                self.resetIdleTimer()
+            }
+        }
+    }
+
+    /// Disarms and immediately releases the output device (e.g. tab suspended or empty project).
+    func stop() {
+        queue.async {
+            self.armed = false
+            self.cancelIdleTimer()
+            self.stopUnit()
+        }
+    }
+
+    // MARK: On `queue`
+
+    private func resetIdleTimer() {
+        cancelIdleTimer()
+        guard !playing else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.playing else { return }
+            self.stopUnit()
+        }
+        idleWork = work
+        queue.asyncAfter(deadline: .now() + Self.idleTimeout, execute: work)
+    }
+
+    private func cancelIdleTimer() {
+        idleWork?.cancel()
+        idleWork = nil
+    }
+
+    private func startUnitIfNeeded() {
+        guard unit == nil else { return }
+        var desc = AudioComponentDescription(
+            componentType: kAudioUnitType_Output,
+            componentSubType: kAudioUnitSubType_DefaultOutput,
+            componentManufacturer: kAudioUnitManufacturer_Apple,
+            componentFlags: 0,
+            componentFlagsMask: 0
+        )
+        guard let comp = AudioComponentFindNext(nil, &desc) else { return }
+        var au: AudioUnit?
+        guard AudioComponentInstanceNew(comp, &au) == noErr, let au else { return }
+
+        var asbd = AudioStreamBasicDescription(
+            mSampleRate: 48000,
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | kAudioFormatFlagIsNonInterleaved,
+            mBytesPerPacket: 4,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: 4,
+            mChannelsPerFrame: 2,
+            mBitsPerChannel: 32,
+            mReserved: 0
+        )
+        guard AudioUnitSetProperty(au, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0,
+                                   &asbd, UInt32(MemoryLayout<AudioStreamBasicDescription>.size)) == noErr else {
+            AudioComponentInstanceDispose(au)
+            return
+        }
+
+        let renderProc: AURenderCallback = { inRefCon, _, _, _, inNumberFrames, ioData in
+            guard let ioData else { return noErr }
+            let state = inRefCon.assumingMemoryBound(to: RenderState.self)
+            var isPlaying = false
+            if os_unfair_lock_trylock(&state.pointee.lock) {
+                isPlaying = state.pointee.playing
+                os_unfair_lock_unlock(&state.pointee.lock)
+            }
+            let bufs = UnsafeMutableAudioBufferListPointer(ioData)
+            if isPlaying {
+                for buf in bufs {
+                    if let data = buf.mData { memset(data, 0, Int(buf.mDataByteSize)) }
+                }
+                return noErr
+            }
+            // Infrasonic 18 Hz sine at -90 dBFS (3.2e-5): non-zero in 16-bit and 24-bit USB audio
+            // streams so Studio Display / HDMI / DAC DSP auto-mute never engages, while >50-80 dB
+            // below human hearing threshold on any speaker or headphone.
+            var phase = state.pointee.phase
+            let step: Float = 2 * .pi * 18.0 / 48000.0
+            let twoPi: Float = 2 * .pi
+            let amp: Float = 3.2e-5
+            let frames = Int(inNumberFrames)
+            for i in 0..<frames {
+                let s = sinf(phase) * amp
+                phase += step
+                if phase >= twoPi { phase -= twoPi }
+                for buf in bufs {
+                    if let data = buf.mData?.assumingMemoryBound(to: Float.self) {
+                        data[i] = s
+                    }
+                }
+            }
+            state.pointee.phase = phase
+            return noErr
+        }
+
+        var cb = AURenderCallbackStruct(inputProc: renderProc, inputProcRefCon: renderState)
+        guard AudioUnitSetProperty(au, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0,
+                                   &cb, UInt32(MemoryLayout<AURenderCallbackStruct>.size)) == noErr,
+              AudioUnitInitialize(au) == noErr,
+              AudioOutputUnitStart(au) == noErr else {
+            AudioUnitUninitialize(au)
+            AudioComponentInstanceDispose(au)
+            return
+        }
+
+        unit = au
+        let now = CACurrentMediaTime()
+        statusLock.withLock {
+            $0.running = true
+            $0.startedAt = now
+        }
+    }
+
+    private func stopUnit() {
+        guard let au = unit else { return }
+        unit = nil
+        statusLock.withLock { $0.running = false }
+        AudioOutputUnitStop(au)
+        AudioUnitUninitialize(au)
+        AudioComponentInstanceDispose(au)
     }
 }
