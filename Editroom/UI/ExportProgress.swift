@@ -63,7 +63,7 @@ private struct ExportList: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(queue.items) { item in
+            ForEach(queue.items.reversed()) { item in
                 HStack(spacing: 10) {
                     icon(item.status)
                         .frame(width: 16)
