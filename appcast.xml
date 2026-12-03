@@ -3,16 +3,18 @@
   <channel>
     <title>Editroom</title>
     <item>
-      <title>Version 1.2.5</title>
-      <pubDate>Wed, 02 Dec 2026 01:53:07 +0000</pubDate>
-      <sparkle:version>26</sparkle:version>
-      <sparkle:shortVersionString>1.2.5</sparkle:shortVersionString>
+      <title>Version 1.2.6</title>
+      <pubDate>Thu, 03 Dec 2026 02:26:47 +0000</pubDate>
+      <sparkle:version>27</sparkle:version>
+      <sparkle:shortVersionString>1.2.6</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-      <link>https://github.com/robbietilton/Editroom/releases/tag/v1.2.5</link>
-      <changes><![CDATA[Fixed opening audio frames getting clipped when pressing Play after pausing or scrubbing, including on Apple Studio Display and external speakers
-Fixed the playhead and viewer briefly jumping back when jumping to a cut (Up/Down) and immediately pressing Play
-Improved audio/video start synchronization so picture and sound launch together cleanly on busy timelines]]></changes>
-      <enclosure url="https://github.com/robbietilton/Editroom/releases/download/v1.2.5/Editroom.dmg" sparkle:edSignature="//AdF2+mXWjMAbiB/oBkrI434DXYUH/bfHeG4CjkrZxwmMiSY9hyb34soxODyAqhiTylf6KFlqHl8FVf44ybAQ==" length="13643412" type="application/octet-stream"/>
+      <link>https://github.com/robbietilton/Editroom/releases/tag/v1.2.6</link>
+      <changes><![CDATA[Fixed positive +dB track and clip volume boosts being clamped during playback, scrubbing, loudness analysis, and export
+Bottom timeline zoom bar now anchors to the playhead when visible, and zooms per-edge without snapping when off-screen
+Cancelling an export now shows a muted "Cancelled" toolbar pill that auto-dismisses after 4 seconds
+Export popover list now shows newest exports at the top
+Styled update status and error dialogs to match Editroom's native dark UI]]></changes>
+      <enclosure url="https://github.com/robbietilton/Editroom/releases/download/v1.2.6/Editroom.dmg" sparkle:edSignature="EaD8/7wPJ/IU2dXuDbxJRLyhmztvCOAQJoNihUlr+vF2S27Bq+29vRvgVh134R5OASeSYTPuURGcHpWF1j1NBQ==" length="13653558" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>
