@@ -98,7 +98,8 @@ enum LoudnessMeter {
     }
 
     static func measure(_ built: BuiltTimeline, gainDB: Double = 0, limitDB: Double? = nil) -> Result? {
-        measure(built.composition, mix: built.audioMix, gainDB: gainDB, limitDB: limitDB)
+        let boostDB = built.audioBoost > 1.0001 ? 20 * log10(Double(built.audioBoost)) : 0
+        return measure(built.composition, mix: built.audioMix, gainDB: gainDB + boostDB, limitDB: limitDB)
     }
 
     /// An exported file's sound, as it came out.

@@ -53,6 +53,7 @@ final class AudioStream: @unchecked Sendable {
         var rate: Double
         var needsSpectral: Bool
         var signature: Int
+        var clipBoost: Float = 1
     }
 
     /// How far ahead of what's heard the sound is queued: enough to ride out a busy moment, little
@@ -76,8 +77,10 @@ final class AudioStream: @unchecked Sendable {
         var rate: Double
         var needsSpectral: Bool
         var signature: Int
-        /// Extra linear boost above 0 dB (> 1.0), applied to float PCM buffers before enqueuing.
+        /// Extra linear boost above 0 dB (> 1.0) from `track.gainDB`, applied to float PCM buffers before enqueuing.
         var boost: Float = 1
+        /// Headroom factor (> 1.0) divided out of `AVAudioMix` when clips on this lane have positive `clip.gainDB`.
+        var clipBoost: Float = 1
         var feed: Feed?
         /// Where the last non-silent queued sound ends on `renderer`, in render and timeline time.
         var queuedEnd: (render: CMTime, media: CMTime)?
@@ -95,6 +98,7 @@ final class AudioStream: @unchecked Sendable {
             rate = config.rate
             needsSpectral = config.needsSpectral
             signature = config.signature
+            clipBoost = config.clipBoost
         }
     }
 
@@ -302,11 +306,12 @@ final class AudioStream: @unchecked Sendable {
                 if let lane = self.lanes[id] {
                     let wasEmpty = lane.tracks.isEmpty
                     let changed = lane.signature != t.signature || lane.rate != t.rate || lane.needsSpectral != t.needsSpectral
-                        || wasEmpty != t.tracks.isEmpty
+                        || abs(lane.clipBoost - t.clipBoost) > 1e-4 || wasEmpty != t.tracks.isEmpty
                     lane.tracks = t.tracks
                     lane.rate = t.rate
                     lane.needsSpectral = t.needsSpectral
                     lane.signature = t.signature
+                    lane.clipBoost = t.clipBoost
                     if t.tracks.isEmpty {
                         if self.playing {
                             if !wasEmpty { emptying.append(lane) }
@@ -776,7 +781,8 @@ final class AudioStream: @unchecked Sendable {
                     // Skip all-zero gap buffers emitted by AVAssetReaderAudioMixOutput across empty timeline
                     // ranges so an idle track never queues future silence ahead of another track's handoff.
                     if !Self.isSilent(h.buffer) {
-                        if abs(lane.boost - 1) > 1e-4 { Self.applyBoost(lane.boost, to: h.buffer) }
+                        let totalBoost = lane.boost * lane.clipBoost
+                        if abs(totalBoost - 1) > 1e-4 { Self.applyBoost(totalBoost, to: h.buffer) }
                         lane.renderer.enqueue(h.buffer)
                         lane.queuedEnd = nextEnd
                     }

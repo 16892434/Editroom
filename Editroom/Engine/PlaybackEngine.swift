@@ -139,7 +139,8 @@ final class PlaybackEngine {
                 let rate = lengths.max { $0.value < $1.value }.map(\.key).flatMap { (8000...192_000).contains($0) ? $0 : nil } ?? 48000
                 let laneSig = Self.trackAudioSignature(track: t, clips: tClips, project: project, media: media,
                                                        ducking: ducking, hasTransitions: hasTransitions)
-                lanes[t.id] = AudioStream.LaneConfig(tracks: compTracks, rate: rate, needsSpectral: needsSpectral, signature: laneSig)
+                lanes[t.id] = AudioStream.LaneConfig(tracks: compTracks, rate: rate, needsSpectral: needsSpectral,
+                                                     signature: laneSig, clipBoost: sound?.audioTrackBoosts[t.id] ?? 1)
             }
             hasAudio = sound?.hasAudio == true
             audio.load(hasAudio ? sound?.composition : nil, mix: sound?.audioMix, duration: total, tracks: lanes)

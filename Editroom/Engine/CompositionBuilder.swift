@@ -15,6 +15,11 @@ struct BuiltTimeline {
     /// Each timeline audio track's composition tracks (only tracks with sound on them): one, or more where
     /// sounds overlap under a transition.
     var audioTracks: [UUID: [CMPersistentTrackID]] = [:]
+    /// Linear headroom factor (> 1) divided out of `audioMix` so positive track/clip gains aren't clamped
+    /// to 1.0 (0 dB) by `AVMutableAudioMixInputParameters`; multiplied back on float PCM in Export/Loudness.
+    var audioBoost: Float = 1
+    /// Per-track clip headroom factor (> 1) when `keepAllTracks == true` (playback), applied in `AudioStream`.
+    var audioTrackBoosts: [UUID: Float] = [:]
 }
 
 /// A tiny black movie stretched under everything so the composition always has video to drive rendering.
@@ -227,7 +232,22 @@ enum CompositionBuilder {
         // Audio
         var mixParams: [AVMutableAudioMixInputParameters] = []
         var audioTracks: [UUID: [CMPersistentTrackID]] = [:]
+        var audioBoost: Float = 1
+        var audioTrackBoosts: [UUID: Float] = [:]
         if includeAudio {
+            // `AVMutableAudioMixInputParameters` silently clamps any volume > 1.0 (0 dB) to 1.0.
+            // Pre-compute the peak linear gain so we can normalize all mix ramps into [0, 1] and
+            // restore the exact headroom factor on 32-bit float PCM during export, loudness, and playback.
+            if !keepAllTracks {
+                var peakGain = 1.0
+                for track in project.audioTracks where project.isAudible(track) {
+                    let tg = dbToLinear(track.gainDB)
+                    for clip in (clipsByTrack[track.id] ?? []) where clip.kind == .audio {
+                        peakGain = max(peakGain, tg * dbToLinear(clip.gainDB))
+                    }
+                }
+                audioBoost = Float(peakGain)
+            }
             for track in project.audioTracks where keepAllTracks || project.isAudible(track) {
                 hasher.combine(track.id)
                 let audible = keepAllTracks || project.isAudible(track)
@@ -237,6 +257,14 @@ enum CompositionBuilder {
                 // Playback (`keepAllTracks`) applies per-track gain dynamically in `AudioStream`, so dragging track
                 // gain never rebuilds the composition or restarts audio readers.
                 let trackGain = keepAllTracks ? 1.0 : (audible ? dbToLinear(track.gainDB) : 0)
+                let headroom: Float
+                if keepAllTracks {
+                    let clipPeak = clips.reduce(1.0) { max($0, dbToLinear($1.gainDB)) }
+                    headroom = Float(clipPeak)
+                    if headroom > 1.0001 { audioTrackBoosts[track.id] = headroom }
+                } else {
+                    headroom = audioBoost
+                }
                 // Ducking under another track: the level follows that track's sound.
                 let duckSpans: [(start: Double, end: Double)]? = !audible ? nil : track.duckUnder.flatMap { voice in
                     guard let v = project.audioTracks.first(where: { $0.id == voice }), project.isAudible(v) else { return nil }
@@ -280,7 +308,7 @@ enum CompositionBuilder {
                     }
                     hash(clip, media: media, into: &hasher)
                     hasher.combine(x)
-                    let gain = Float(trackGain * dbToLinear(clip.gainDB))
+                    let gain = Float(trackGain * dbToLinear(clip.gainDB)) / headroom
                     let spans = duckSpans ?? []
                     let retimed = abs(clip.speed - 1) > 1e-6 || clip.isRamped
                     for source in sources {
@@ -400,7 +428,8 @@ enum CompositionBuilder {
         }
 
         return BuiltTimeline(composition: comp.copy() as! AVComposition, videoComposition: vc, scrubInstruction: fullInstruction,
-                             audioMix: mix, duration: total, signature: hasher.finalize(), hasAudio: !mixParams.isEmpty, audioTracks: audioTracks)
+                             audioMix: mix, duration: total, signature: hasher.finalize(), hasAudio: !mixParams.isEmpty,
+                             audioTracks: audioTracks, audioBoost: audioBoost, audioTrackBoosts: audioTrackBoosts)
     }
 
     /// Splits the timeline into contiguous intervals whenever the set of active video composition tracks changes,

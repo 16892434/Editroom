@@ -36,6 +36,9 @@ struct ExportProgressPill: View {
             } else if queue.items.contains(where: { $0.status == .done }) {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(Color(hex: 0x3DDC97))
                 Text("Exported").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.text)
+            } else {
+                Image(systemName: "xmark.circle").foregroundStyle(Theme.textFaint)
+                Text("Cancelled").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.textDim)
             }
             if queue.waiting > 0 {
                 Text("+\(queue.waiting)").font(Theme.mono(10)).foregroundStyle(Theme.textDim)

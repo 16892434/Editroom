@@ -94,9 +94,9 @@ final class AudioScrubber: @unchecked Sendable {
             return
         }
         renderTask?.cancel()
-        let comp = built.composition, mix = built.audioMix
+        let comp = built.composition, mix = built.audioMix, boost = built.audioBoost
         renderTask = Task.detached(priority: .utility) { [weak self] in
-            guard let rendered = Self.renderAll(comp, mix: mix), !Task.isCancelled else { return }
+            guard let rendered = Self.renderAll(comp, mix: mix, boost: boost), !Task.isCancelled else { return }
             await MainActor.run {
                 guard let self else { return }
                 os_unfair_lock_lock(&self.lock)
@@ -117,7 +117,7 @@ final class AudioScrubber: @unchecked Sendable {
         os_unfair_lock_unlock(&lock)
     }
 
-    private static func renderAll(_ asset: AVAsset, mix: AVAudioMix?) -> [Int16]? {
+    private static func renderAll(_ asset: AVAsset, mix: AVAudioMix?, boost: Float = 1) -> [Int16]? {
         let tracks = asset.tracks(withMediaType: .audio)
         guard !tracks.isEmpty, let reader = try? AVAssetReader(asset: asset) else { return nil }
         let settings: [String: Any] = [
@@ -145,6 +145,12 @@ final class AudioScrubber: @unchecked Sendable {
             out.append(contentsOf: repeatElement(0, count: n))
             out.withUnsafeMutableBytes { raw in
                 _ = CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: n * 2, destination: raw.baseAddress! + start * 2)
+            }
+            if boost > 1.0001 {
+                for i in start..<(start + n) {
+                    let v = (Float(out[i]) * boost).rounded()
+                    out[i] = Int16(max(-32768, min(32767, v)))
+                }
             }
         }
         return out

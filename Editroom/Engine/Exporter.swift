@@ -339,7 +339,9 @@ final class ExportQueue: ObservableObject {
     /// Finished exports stay in the toolbar a little while, then tidy themselves away.
     private func scheduleClear() {
         clearTimer?.invalidate()
-        clearTimer = Timer.scheduledTimer(withTimeInterval: 12, repeats: false) { [weak self] _ in
+        let allCancelled = items.allSatisfy { $0.status == .cancelled }
+        let delay: TimeInterval = allCancelled ? 4 : 12
+        clearTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, !self.isBusy, !self.holdOpen else { return }
                 self.clearFinished()
@@ -479,10 +481,12 @@ final class ExportJob {
         }
 
         if built.hasAudio {
-            // Limited sound is read as floats (nothing clipped before the limiter has its say), and handed on as floats.
-            let float = limitDB != nil || gainDB != 0
+            // Boosted (> 0 dB track/clip gain) or limited sound is read as 32-bit floats so headroom divided out
+            // of `AVAudioMix` (which clamps at 1.0) is restored cleanly without intermediate integer clipping.
+            let boost = built.audioBoost
+            let float = limitDB != nil || gainDB != 0 || boost > 1.0001
             processing = float
-            gain = Float(pow(10, gainDB / 20))
+            gain = Float(pow(10, gainDB / 20)) * boost
             limiter = limitDB.map { PeakLimiter(ceilingDB: $0) }
             if float {
                 var asbd = AudioStreamBasicDescription(mSampleRate: 48000, mFormatID: kAudioFormatLinearPCM,
