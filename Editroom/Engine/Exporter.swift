@@ -543,6 +543,57 @@ final class ExportJob {
         }
         writer.startSession(atSourceTime: .zero)
 
+        let lock = NSLock()
+        var completed = false
+        var finishing = false
+        var lastActivity = CFAbsoluteTimeGetCurrent()
+        let watchdog = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+
+        func touch() {
+            lock.lock()
+            lastActivity = CFAbsoluteTimeGetCurrent()
+            lock.unlock()
+        }
+
+        func finish(_ error: Error?) {
+            lock.lock()
+            guard !completed else { lock.unlock(); return }
+            completed = true
+            lock.unlock()
+            watchdog.cancel()
+            completion(error)
+        }
+
+        // Detect VideoToolbox / AVAssetWriter stalls or silent failures so exports never hang forever.
+        watchdog.schedule(deadline: .now() + 5, repeating: 5)
+        watchdog.setEventHandler { [weak self] in
+            guard let self else { watchdog.cancel(); return }
+            if self.cancelled { return }
+            lock.lock()
+            let done = completed
+            let isFinishing = finishing
+            let idle = CFAbsoluteTimeGetCurrent() - lastActivity
+            lock.unlock()
+            if done { watchdog.cancel(); return }
+
+            if self.reader.status == .failed || self.writer.status == .failed {
+                let err = self.reader.error ?? self.writer.error
+                    ?? NSError(domain: "Editroom", code: 5, userInfo: [NSLocalizedDescriptionKey: "Export failed unexpectedly."])
+                self.reader.cancelReading()
+                self.writer.cancelWriting()
+                try? FileManager.default.removeItem(at: self.url)
+                finish(err)
+            } else if !isFinishing, idle >= 90 {
+                self.reader.cancelReading()
+                self.writer.cancelWriting()
+                try? FileManager.default.removeItem(at: self.url)
+                finish(NSError(domain: "Editroom", code: 6, userInfo: [
+                    NSLocalizedDescriptionKey: "Export stalled — the video encoder stopped responding. Try exporting at a lower resolution or shorter segment."
+                ]))
+            }
+        }
+        watchdog.resume()
+
         let group = DispatchGroup()
         let total = max(duration, 0.001)
         for (index, pair) in pairs.enumerated() {
@@ -553,50 +604,60 @@ final class ExportJob {
             // The limiter's last moments, once the sound has all been read, still to go in.
             var tail: CMSampleBuffer?
             var tailDone = false
+            var trackFinished = false
+            func finishTrack() {
+                guard !trackFinished else { return }
+                trackFinished = true
+                input.markAsFinished()
+                group.leave()
+            }
             group.enter()
             input.requestMediaDataWhenReady(on: queue) { [weak self] in
                 while input.isReadyForMoreMediaData {
-                    guard let self, !self.cancelled else {
-                        input.markAsFinished()
-                        group.leave()
-                        return
-                    }
-                    if let t = tail {
-                        tail = nil
-                        tailDone = true
-                        if !input.append(t) { input.markAsFinished(); group.leave(); return }
-                        continue
-                    }
-                    guard var sample = output.copyNextSampleBuffer() else {
-                        if limiting, !tailDone, let t = self.limitedTail() {
-                            tail = t
-                            continue
+                    let keepGoing = autoreleasepool { () -> Bool in
+                        guard let self, !self.cancelled else {
+                            finishTrack()
+                            return false
                         }
-                        input.markAsFinished()
-                        group.leave()
-                        return
-                    }
-                    if limiting {
-                        guard let limited = self.limited(sample) else { continue }
-                        sample = limited
-                    }
-                    if index == 0 {
-                        let p = CMSampleBufferGetPresentationTimeStamp(sample).seconds / total
-                        if p - lastReported >= 0.005 {
-                            lastReported = p
-                            progress(min(1, p))
+                        if let t = tail {
+                            tail = nil
+                            tailDone = true
+                            if !input.append(t) { finishTrack(); return false }
+                            touch()
+                            return true
                         }
+                        guard var sample = output.copyNextSampleBuffer() else {
+                            if limiting, !tailDone, let t = self.limitedTail() {
+                                tail = t
+                                return true
+                            }
+                            finishTrack()
+                            return false
+                        }
+                        if limiting {
+                            guard let limited = self.limited(sample) else { return true }
+                            sample = limited
+                        }
+                        if index == 0 {
+                            let p = CMSampleBufferGetPresentationTimeStamp(sample).seconds / total
+                            if p - lastReported >= 0.005 {
+                                lastReported = p
+                                progress(min(1, p))
+                            }
+                        }
+                        // Frames are Rec.709 once composited (HLG in an HDR project), whatever the sources were. Without
+                        // this the encoder sees a source's tags (or ICC profile) and converts the colours a second time.
+                        if let frame = CMSampleBufferGetImageBuffer(sample) {
+                            TimelineCompositor.tag(frame, hdr: self.hdr)
+                        }
+                        if !input.append(sample) {
+                            finishTrack()
+                            return false
+                        }
+                        touch()
+                        return true
                     }
-                    // Frames are Rec.709 once composited (HLG in an HDR project), whatever the sources were. Without
-                    // this the encoder sees a source's tags (or ICC profile) and converts the colours a second time.
-                    if let frame = CMSampleBufferGetImageBuffer(sample) {
-                        TimelineCompositor.tag(frame, hdr: self.hdr)
-                    }
-                    if !input.append(sample) {
-                        input.markAsFinished()
-                        group.leave()
-                        return
-                    }
+                    if !keepGoing { return }
                 }
             }
         }
@@ -606,15 +667,18 @@ final class ExportJob {
                 reader.cancelReading()
                 writer.cancelWriting()
                 try? FileManager.default.removeItem(at: url)
-                completion(Cancelled())
+                finish(Cancelled())
             } else if reader.status == .failed {
                 writer.cancelWriting()
-                completion(reader.error ?? Cancelled())
+                finish(reader.error ?? Cancelled())
             } else if writer.status == .failed {
-                completion(writer.error ?? Cancelled())
+                finish(writer.error ?? Cancelled())
             } else {
+                lock.lock()
+                finishing = true
+                lock.unlock()
                 writer.finishWriting { [self] in
-                    completion(writer.status == .completed ? nil : (writer.error ?? Cancelled()))
+                    finish(writer.status == .completed ? nil : (writer.error ?? Cancelled()))
                 }
             }
         }
