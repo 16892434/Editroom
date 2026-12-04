@@ -198,18 +198,28 @@ import Sparkle
     func showDownloadDidStartExtractingUpdate() { standard.showDownloadDidStartExtractingUpdate() }
     func showExtractionReceivedProgress(_ progress: Double) { standard.showExtractionReceivedProgress(progress) }
     func showReady(toInstallAndRelaunch reply: @escaping (SPUUserUpdateChoice) -> Void) {
-        standard.dismissUpdateInstallation()
-        let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Editroom"
-        let alert = EditroomAlert()
-        alert.icon = NSApp.applicationIconImage
-        alert.messageText = "Ready to Install"
-        alert.informativeText = "A new version of \(name) is ready to install."
-        alert.addButton(withTitle: "Install and Relaunch")
-        alert.addButton(withTitle: "Later")
-        NSApp.activate()
-        DispatchQueue.main.async {
-            let response = alert.runModal()
-            reply(response == .alertFirstButtonReturn ? .install : .dismiss)
+        standard.showReady(toInstallAndRelaunch: reply)
+        styleStandardDefaultButton()
+        DispatchQueue.main.async { self.styleStandardDefaultButton() }
+    }
+
+    /// Styles the default (Return) button in Sparkle's standard status window with dark text on our light accent fill.
+    private func styleStandardDefaultButton() {
+        func style(in view: NSView) {
+            if let button = view as? NSButton, button.keyEquivalent == "\r" {
+                button.attributedTitle = NSAttributedString(string: button.title, attributes: [
+                    .foregroundColor: NSColor.black,
+                    .font: button.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize),
+                ])
+                button.needsDisplay = true
+            }
+            for sub in view.subviews { style(in: sub) }
+        }
+        for window in NSApp.windows where window.isVisible {
+            let controllerName = window.windowController.map { String(describing: type(of: $0)) } ?? ""
+            if controllerName.contains("SU") || controllerName.contains("SPU") {
+                if let content = window.contentView { style(in: content) }
+            }
         }
     }
     func showInstallingUpdate(withApplicationTerminated applicationTerminated: Bool, retryTerminatingApplication: @escaping () -> Void) {
