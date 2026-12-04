@@ -2670,6 +2670,21 @@ enum SelfTest {
                 let s = id(await call("add_solid", ["color": "#112233", "start": 5.0, "duration": 1.0]).0)
                 _ = await call("set_solid_color", ["clip_id": s, "color": "#445566"])
                 checks["solid"] = UUID(uuidString: s).flatMap { m.project.clip($0) }.map { $0.kind == .solid && MCPTools.hex($0.color) == "#445566" } ?? false
+                // A title can be as short as one frame; several titles restyle in one call, as one undo step,
+                // and a list with something that isn't a title changes nothing.
+                let t2 = id(await call("add_title", ["text": "Bye", "start": 2.0, "duration": 0.01]).0)
+                func sizeOf(_ title: String) -> Double? { UUID(uuidString: title).flatMap { m.project.clip($0) }?.text.size }
+                checks["short_title"] = UUID(uuidString: t2).flatMap { m.project.clip($0) }.map { abs($0.duration - 1 / m.project.fps) < 0.001 } ?? false
+                let before = (sizeOf(t), sizeOf(t2))
+                let (_, notTitle) = await call("set_title_style", ["clip_ids": [t, a], "size": 60.0])
+                let refusedMixed = notTitle != nil && sizeOf(t) == before.0
+                let (_, batchErr) = await call("set_title_style", ["clip_ids": [t, t2], "size": 60.0, "color": "#00FF00"])
+                let both = batchErr == nil && sizeOf(t) == 60 && sizeOf(t2) == 60
+                m.undo()
+                let undone = sizeOf(t) == before.0 && sizeOf(t2) == before.1
+                m.redo()
+                checks["title_batch"] = refusedMixed && both && undone && sizeOf(t) == 60 && sizeOf(t2) == 60
+                if checks["title_batch"] != true { log("MCP MORE title_batch: mixed=\(refusedMixed) both=\(both) undone=\(undone) error=\(batchErr ?? "-")") }
                 // Captions from the clip's speech, styled; then the track taken away.
                 let (_, capErr) = await call("set_captions", ["clip_ids": [a], "size": 80.0, "highlight": false])
                 checks["captions"] = capErr == nil && m.project.captions?.style.size == 80 && m.project.captions?.style.highlight == false
