@@ -574,13 +574,33 @@ struct TrackHeader: View {
     let track: Track
     let label: String
     let canDelete: Bool
+    @State private var renaming = false
+    @State private var draft = ""
+    @FocusState private var nameFocused: Bool
 
     private func update(_ body: @escaping (inout Track) -> Void) {
         model.mutate { $0.updateTrack(track.id, body) }
     }
 
+    private func startRenaming() {
+        guard !renaming else { return }
+        draft = track.name ?? ""
+        renaming = true
+        DispatchQueue.main.async { nameFocused = true }
+    }
+
+    private func finishRenaming(keep: Bool) {
+        guard renaming else { return }
+        renaming = false
+        var renamed = track
+        renamed.rename(draft)
+        let name = renamed.name
+        if keep, name != track.name { update { $0.name = name } }
+    }
+
     var body: some View {
         let off = track.locked || (track.kind == .video ? track.hidden : !model.project.isAudible(track))
+        let name = track.name ?? ""
         HStack(spacing: 3) {
             HStack(spacing: 1) {
                 Text(label)
@@ -605,8 +625,37 @@ struct TrackHeader: View {
             MiniKey(symbol: "lock", on: track.locked, help: track.locked ? "Unlock" : "Lock") {
                 update { $0.locked.toggle() }
             }
-            Spacer(minLength: 0)
-            if track.kind == .audio {
+            if renaming {
+                TextField("Track name", text: $draft)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(Theme.text)
+                    .padding(.horizontal, 5)
+                    .frame(height: 20)
+                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Theme.field))
+                    .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Theme.text.opacity(nameFocused ? 0.85 : 0)))
+                    .focused($nameFocused)
+                    .onSubmit { finishRenaming(keep: true) }
+                    .onExitCommand { finishRenaming(keep: false) }
+                    .onChange(of: nameFocused) { _, focused in if !focused { finishRenaming(keep: true) } }
+                    .padding(.leading, 3)
+            } else {
+                // The name and the room after it: double-click there to name the track (not on its switches).
+                HStack(spacing: 0) {
+                    Text(name)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(off ? Theme.textFaint : Theme.textDim)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .padding(.leading, name.isEmpty ? 0 : 4)
+                        .help(name)
+                    Spacer(minLength: 0)
+                }
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) { startRenaming() }
+            }
+            if track.kind == .audio, !renaming {
                 GainPill(db: track.gainDB) { value in
                     model.live(autoCommit: false) { $0.updateTrack(track.id) { $0.gainDB = value } }
                 } onEnd: {
@@ -624,14 +673,18 @@ struct TrackHeader: View {
         .background(Theme.panel)
         .overlay(Hairline(), alignment: .bottom)
         .contextMenu {
+            Button(name.isEmpty ? "Name Track…" : "Rename Track…") { startRenaming() }
+            if !name.isEmpty { Button("Clear Name") { update { $0.name = nil } } }
+            Divider()
             if track.kind == .audio {
                 let others = model.project.audioTracks.enumerated().filter { $0.element.id != track.id }
                 Menu("Duck Under") {
                     Toggle("None", isOn: Binding(get: { track.duckUnder == nil }, set: { _ in model.duck(track.id, under: nil) }))
                     Divider()
                     ForEach(others, id: \.element.id) { item in
-                        Toggle("A\(item.offset + 1)", isOn: Binding(get: { track.duckUnder == item.element.id },
-                                                                   set: { _ in model.duck(track.id, under: item.element.id) }))
+                        Toggle("A\(item.offset + 1)" + (item.element.name.map { "  \($0)" } ?? ""),
+                               isOn: Binding(get: { track.duckUnder == item.element.id },
+                                             set: { _ in model.duck(track.id, under: item.element.id) }))
                     }
                     Divider()
                     ForEach([-6.0, -12, -18, -24], id: \.self) { db in

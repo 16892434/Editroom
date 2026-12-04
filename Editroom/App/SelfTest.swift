@@ -926,10 +926,11 @@ enum SelfTest {
             log("STICKY \(pulled && grew && sped ? "OK" : "FAIL") pulled=\(pulled) grew=\(grew) speed=\(sped)")
             ok = ok && pulled && grew && sped
         }
-        // Tracks: old files without solo/lock still open; solo silences the others; locked clips are left out.
+        // Tracks: old files without solo/lock or a name still open; solo silences the others; locked clips are left
+        // out; a name loses the spaces round it, is kept by saving, and a blank one unnames the track.
         do {
             let old = #"{"id":"6F1D8C64-1B2E-4C38-9A6E-0B9C1F6A1B2C","kind":"audio","hidden":false,"muted":false,"gainDB":0}"#
-            let decoded = (try? JSONDecoder().decode(Track.self, from: Data(old.utf8))).map { !$0.solo && !$0.locked } ?? false
+            let decoded = (try? JSONDecoder().decode(Track.self, from: Data(old.utf8))).map { !$0.solo && !$0.locked && $0.name == nil } ?? false
             var p = Project()
             p.audioTracks[1].solo = true
             let solo = !p.isAudible(p.audioTracks[0]) && p.isAudible(p.audioTracks[1])
@@ -938,8 +939,14 @@ enum SelfTest {
             let b = Clip(trackID: p.videoTracks[1].id, kind: .solid, start: 0, duration: 1)
             p.clips = [a, b]
             let lock = p.unlocked([a.id, b.id]) == [b.id]
-            log("TRACKS \(decoded && solo && lock ? "OK" : "FAIL") decode=\(decoded) solo=\(solo) lock=\(lock)")
-            ok = ok && decoded && solo && lock
+            var music = Track(kind: .audio)
+            music.rename(" Music ")
+            var blank = music
+            blank.rename("  ")
+            let names = music.name == "Music" && blank.name == nil
+                && (try? JSONDecoder().decode(Track.self, from: JSONEncoder().encode(music)))?.name == "Music"
+            log("TRACKS \(decoded && solo && lock && names ? "OK" : "FAIL") decode=\(decoded) solo=\(solo) lock=\(lock) names=\(names)")
+            ok = ok && decoded && solo && lock && names
         }
         // Magic history: kept in the project file, newest first and each once, and undo leaves it alone.
         do {
@@ -2691,6 +2698,13 @@ enum SelfTest {
                 // Track switches.
                 _ = await call("set_track", ["track": "A1", "muted": true, "gain_db": -3.0])
                 checks["track"] = m.project.audioTracks.first.map { $0.muted && $0.gainDB == -3 } ?? false
+                // A track's label: trimmed, listed by get_project, and an empty one clears it, leaving its switches be.
+                _ = await call("set_track", ["track": "A1", "label": " Music "])
+                let (listed, _) = await call("get_project", [:])
+                let a1 = ((listed as? [String: Any])?["tracks"] as? [[String: Any]])?.first { $0["name"] as? String == "A1" }
+                let named = m.project.audioTracks.first?.name == "Music" && a1?["label"] as? String == "Music"
+                _ = await call("set_track", ["track": "A1", "label": ""])
+                checks["track_label"] = named && m.project.audioTracks.first.map { $0.name == nil && $0.muted && $0.gainDB == -3 } ?? false
                 // Search: nothing shows a made-up word; asking for nothing is an error.
                 let (found, _) = await call("search_media", ["shows": "zzqqxx"])
                 let (_, empty) = await call("search_media", [:])
