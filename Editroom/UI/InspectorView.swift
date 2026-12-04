@@ -601,6 +601,10 @@ struct InspectorView: View {
                     ParamRow(icon: .symbol("arrow.down"), label: "Distance", value: sh.distance, range: 0...120,
                              format: { "\(Int($0.rounded()))" }, onEditing: done,
                              onChange: { v in liveEffect(ids) { $0.dropShadow?.distance = v.rounded() } })
+                    ParamRow(icon: .symbol("angle"), label: "Angle", value: sh.angle ?? 180, range: 0...360,
+                             format: { "\(Int($0.rounded()))°" }, onEditing: done,
+                             onChange: { v in liveEffect(ids) { $0.dropShadow?.angle = v.rounded() == 180 ? nil : v.rounded() } })
+                        .help("Which way the shadow falls: 0° up, 90° right, 180° down")
                     // A shadow shows on what's under the clip: full frame, there's nothing.
                     if c.mask == nil, c.transform.map({ $0.scale >= 0.999 && $0.zoom == nil }) ?? true {
                         Text("Shows once the clip is smaller than the frame (Transform) or masked.")
@@ -1148,6 +1152,7 @@ struct InspectorView: View {
         }
         InspectorSection("Text", menu: sectionMenu("Text", source: c, targets: [c], apply: { t, s in
             t.text.fontName = s.text.fontName; t.text.bold = s.text.bold; t.text.size = s.text.size; t.text.color = s.text.color
+            t.text.tracking = s.text.tracking
         })) {
             TitleTextBox(text: Binding(get: { c.text.string }, set: { s in update { $0.string = s } }))
             // Rows like the rest of the Inspector: icon, name, then the control on the right.
@@ -1165,6 +1170,17 @@ struct InspectorView: View {
                      format: { "\(Int($0.rounded()))" },
                      onEditing: { if !$0 { model.commitLive() } },
                      onChange: { v in update { $0.size = v.rounded() } })
+            // To a tenth of a percent; ↑/↓ go by half a percent, Shift by five.
+            ParamRow(icon: .symbol("arrow.left.and.right.text.vertical"), label: "Tracking", value: c.text.tracking ?? 0, range: -50...100, step: 0.5,
+                     format: { v in
+                         let r = (v * 10).rounded() / 10
+                         return r == r.rounded() ? "\(Int(r))%" : String(format: "%.1f%%", r)
+                     },
+                     onEditing: { if !$0 { model.commitLive() } },
+                     onChange: { v in
+                         let r = (v * 10).rounded() / 10
+                         update { $0.tracking = r == 0 ? nil : r }
+                     })
             titleColorRow("Color", icon: "paintpalette", color: c.text.color, dim: false) { color in update { $0.color = color } }
         }
         textOutlineSection(c, update: update)
@@ -1203,7 +1219,7 @@ struct InspectorView: View {
         }
     }
 
-    /// A title's drop shadow: on or off with its eye, its colour, how strong, how soft and how far down.
+    /// A title's drop shadow: on or off with its eye, its colour, how strong, how soft, how far and which way.
     @ViewBuilder private func textShadowSection(_ c: Clip, update: @escaping (@escaping (inout TextStyle) -> Void) -> Void) -> some View {
         let sh = c.text.shadow ?? TextShadow(on: false)
         let done: (Bool) -> Void = { if !$0 { model.commitLive() } }
@@ -1237,6 +1253,10 @@ struct InspectorView: View {
                 ParamRow(icon: .symbol("arrow.down"), label: "Distance", value: sh.distance, range: 0...60,
                          format: { "\(Int($0.rounded()))" }, onEditing: done,
                          onChange: { v in set { $0.distance = v.rounded() } })
+                ParamRow(icon: .symbol("angle"), label: "Angle", value: sh.angle ?? 180, range: 0...360,
+                         format: { "\(Int($0.rounded()))°" }, onEditing: done,
+                         onChange: { v in set { $0.angle = v.rounded() == 180 ? nil : v.rounded() } })
+                    .help("Which way the shadow falls: 0° up, 90° right, 180° down")
             }
             .opacity(sh.on ? 1 : 0.5)
         }
