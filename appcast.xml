@@ -3,18 +3,15 @@
   <channel>
     <title>Editroom</title>
     <item>
-      <title>Version 1.2.6</title>
-      <pubDate>Thu, 03 Dec 2026 02:26:47 +0000</pubDate>
-      <sparkle:version>27</sparkle:version>
-      <sparkle:shortVersionString>1.2.6</sparkle:shortVersionString>
+      <title>Version 1.2.7</title>
+      <pubDate>Fri, 04 Dec 2026 17:13:34 +0000</pubDate>
+      <sparkle:version>28</sparkle:version>
+      <sparkle:shortVersionString>1.2.7</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-      <link>https://github.com/robbietilton/Editroom/releases/tag/v1.2.6</link>
-      <changes><![CDATA[Fixed positive +dB track and clip volume boosts being clamped during playback, scrubbing, loudness analysis, and export
-Bottom timeline zoom bar now anchors to the playhead when visible, and zooms per-edge without snapping when off-screen
-Cancelling an export now shows a muted "Cancelled" toolbar pill that auto-dismisses after 4 seconds
-Export popover list now shows newest exports at the top
-Styled update status and error dialogs to match Editroom's native dark UI]]></changes>
-      <enclosure url="https://github.com/robbietilton/Editroom/releases/download/v1.2.6/Editroom.dmg" sparkle:edSignature="EaD8/7wPJ/IU2dXuDbxJRLyhmztvCOAQJoNihUlr+vF2S27Bq+29vRvgVh134R5OASeSYTPuURGcHpWF1j1NBQ==" length="13653558" type="application/octet-stream"/>
+      <link>https://github.com/robbietilton/Editroom/releases/tag/v1.2.7</link>
+      <changes><![CDATA[Improved reliability and memory usage on long, high-resolution exports
+Exports now detect encoder stalls and report an error instead of hanging indefinitely]]></changes>
+      <enclosure url="https://github.com/robbietilton/Editroom/releases/download/v1.2.7/Editroom.dmg" sparkle:edSignature="dLBiObd1WBOetUPSSM8eOukw9bCdIxDvP6BJmbL9D9EGqmyDkuwW2ksBKqMYwq+8OLTnpSVH+MiRf62tBQoUCw==" length="13658466" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>
