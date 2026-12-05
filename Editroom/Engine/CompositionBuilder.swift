@@ -620,8 +620,9 @@ enum TextRenderer {
             .foregroundColor: NSColor(srgbRed: c.r, green: c.g, blue: c.b, alpha: c.a),
             .paragraphStyle: para,
         ])
+        // Space between letters, on top of the font's kerning.
         if let tracking = style.tracking, tracking != 0 {
-            track(attr, by: CGFloat(tracking / 100) * pt, width: renderSize.width * 0.94)
+            attr.addAttribute(.tracking, value: CGFloat(tracking / 100) * pt, range: NSRange(location: 0, length: attr.length))
         }
         let opts: NSString.DrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
         let bounds = attr.boundingRect(with: CGSize(width: renderSize.width * 0.94, height: .greatestFiniteMagnitude), options: opts)
@@ -673,47 +674,4 @@ enum TextRenderer {
         return image
     }
 
-    /// Spreads the letters by `amount` points on top of the font's kerning, with none after each line's last letter:
-    /// tracking follows every letter, so a line ending in it would sit off-centre. Lines that wrap on their own at
-    /// `width` get a line break where they wrap first (after the spaces there, so no letter pair changes), so that
-    /// taking the tracking off a line's end can't move where the lines wrap.
-    @MainActor private static func track(_ attr: NSMutableAttributedString, by amount: CGFloat, width: CGFloat) {
-        func isBreak(_ c: unichar) -> Bool { CharacterSet.newlines.contains(UnicodeScalar(c) ?? " ") }
-        func isSpace(_ c: unichar) -> Bool { CharacterSet.whitespaces.contains(UnicodeScalar(c) ?? "x") }
-        func untrackLineEnds() {
-            let s = attr.string as NSString
-            var lastLetter: Int?
-            func untrack(to end: Int) {
-                if let lastLetter { attr.addAttribute(.tracking, value: CGFloat(0), range: NSRange(location: lastLetter, length: end - lastLetter)) }
-                lastLetter = nil
-            }
-            var i = 0
-            while i < s.length {
-                let c = s.character(at: i)
-                if isBreak(c) { untrack(to: i) } else if !isSpace(c) { lastLetter = i }
-                i = NSMaxRange(s.rangeOfComposedCharacterSequence(at: i))
-            }
-            untrack(to: s.length)
-        }
-        attr.addAttribute(.tracking, value: amount, range: NSRange(location: 0, length: attr.length))
-        untrackLineEnds()
-
-        // Where the lines wrap. Narrower by any negative tracking, which a line gets back when its last letter
-        // loses it, so a line that only just fits still fits.
-        let storage = NSTextStorage(attributedString: attr)
-        let layout = NSLayoutManager()
-        let container = NSTextContainer(size: CGSize(width: width - max(0, -amount), height: .greatestFiniteMagnitude))
-        container.lineFragmentPadding = 0
-        layout.addTextContainer(container)
-        storage.addLayoutManager(layout)
-        let s = attr.string as NSString
-        var wraps: [Int] = []
-        layout.enumerateLineFragments(forGlyphRange: layout.glyphRange(for: container)) { _, _, _, glyphs, _ in
-            let end = NSMaxRange(layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil))
-            if end < s.length, !isBreak(s.character(at: end - 1)) { wraps.append(end) }
-        }
-        guard !wraps.isEmpty else { return }
-        for end in wraps.reversed() { attr.replaceCharacters(in: NSRange(location: end, length: 0), with: "\u{2028}") }
-        untrackLineEnds()
-    }
 }

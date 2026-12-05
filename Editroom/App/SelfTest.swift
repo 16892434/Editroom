@@ -2107,26 +2107,6 @@ enum SelfTest {
                 guard dark.1 > 0, light.1 > 0 else { return 0 }
                 return CGFloat(dark.0 / dark.1 - light.0 / light.1)
             }
-            // A long title wrapping on its own: each line keeps as much room left of its letters as right of them
-            // (give or take the letters' own edges), tracked out or in.
-            func gaps(_ s: TextStyle) -> [Int] {
-                guard let img = TextRenderer.image(s, renderSize: size), let cg = ctx.createCGImage(img, from: img.extent),
-                      let data = cg.dataProvider?.data as Data? else { return [] }
-                var out: [Int] = [], line: (Int, Int)?
-                for y in 0...cg.height {
-                    var lo = Int.max, hi = -1
-                    if y < cg.height { for x in 0..<cg.width where data[y * cg.bytesPerRow + x * 4 + 3] > 40 { lo = min(lo, x); hi = max(hi, x) } }
-                    if hi >= 0 { line = line.map { (min($0.0, lo), max($0.1, hi)) } ?? (lo, hi) }
-                    else if let l = line { out.append(l.0 - (cg.width - 1 - l.1)); line = nil }
-                }
-                return out
-            }
-            var long = plain; long.string = "Tracking keeps every line of a long title in the middle when it wraps on its own"
-            long.tracking = 40
-            let spread = gaps(long)
-            long.tracking = -20
-            let drawn = gaps(long)
-            let wraps = spread.count >= 3 && drawn.count >= 2 && (spread + drawn).allSatisfy { abs($0) < 12 }
             var right = plain; right.shadow = TextShadow(opacity: 1, blur: 0, distance: 30, angle: 90)
             var left = right; left.shadow?.angle = 270
             let falls = lean(right) > 5 && lean(left) < -5
@@ -2136,8 +2116,8 @@ enum SelfTest {
             let opens = old?.string == "Hi" && old?.tracking == nil && old?.shadow != nil && old?.shadow?.angle == nil
             wide.shadow = right.shadow
             let kept = (try? JSONDecoder().decode(TextStyle.self, from: JSONEncoder().encode(wide))) == wide
-            let good = spreads && wraps && falls && offsets && opens && kept
-            log("TITLE TRACKING \(good ? "OK" : "FAIL") widths=\(Int(w.0))/\(Int(w.1))/\(Int(w.2)) wraps=\(wraps) (\(spread) \(drawn)) falls=\(falls) (\(Int(lean(right))) \(Int(lean(left)))) offsets=\(offsets) opens=\(opens) kept=\(kept)")
+            let good = spreads && falls && offsets && opens && kept
+            log("TITLE TRACKING \(good ? "OK" : "FAIL") widths=\(Int(w.0))/\(Int(w.1))/\(Int(w.2)) falls=\(falls) (\(Int(lean(right))) \(Int(lean(left)))) offsets=\(offsets) opens=\(opens) kept=\(kept)")
             ok = ok && good
         }
         // @folder: a folder in Media, with the folders inside it; two folders of the same name are told apart by
