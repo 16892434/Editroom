@@ -311,19 +311,30 @@ enum CompositionBuilder {
                     let gain = Float(trackGain * dbToLinear(clip.gainDB)) / headroom
                     let spans = duckSpans ?? []
                     let retimed = abs(clip.speed - 1) > 1e-6 || clip.isRamped
+                    // How a sound keeps its pitch at another speed is set per composition track. A steady speed up to
+                    // double gets the time-domain method, which keeps a voice clear where the spectral one smears it.
+                    // That method re-splices everything on its track, sound at normal speed included, so those clips
+                    // get a track to themselves. A ramp is cut into many short pieces, which only the spectral method
+                    // joins cleanly, and faster than about 2.6x the time-domain one can stall an export when its track
+                    // ends before another does, so those keep the spectral one.
+                    let timeDomain = retimed && !clip.isRamped && clip.speed <= 2 + 1e-6
                     for source in sources {
                         let at = time(clip.start)
-                        if !rolls.contains(where: { $0.cursor <= at }) {
+                        let fits = { (roll: (track: AVMutableCompositionTrack, params: AVMutableAudioMixInputParameters, cursor: CMTime)) in
+                            roll.cursor <= at && (roll.params.audioTimePitchAlgorithm == .timeDomain) == timeDomain
+                        }
+                        if !rolls.contains(where: fits) {
                             guard let ct = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else { continue }
                             let p = AVMutableAudioMixInputParameters(track: ct)
+                            if timeDomain { p.audioTimePitchAlgorithm = .timeDomain }
                             mixParams.append(p)
                             audioTracks[track.id, default: []].append(ct.trackID)
                             rolls.append((ct, p, .zero))
                         }
-                        guard let r = rolls.firstIndex(where: { $0.cursor <= at }),
+                        guard let r = rolls.firstIndex(where: fits),
                               insert(clip, source: source.track, range: source.range, into: rolls[r].track, cursor: &rolls[r].cursor) else { continue }
                         let p = rolls[r].params
-                        if retimed { p.audioTimePitchAlgorithm = .spectral }
+                        if retimed, !timeDomain { p.audioTimePitchAlgorithm = .spectral }
                         // Its volume is set up to its scheduled end (a crossfade's included) even where its media runs out
                         // sooner, and two ramps may never overlap on one track (AVFoundation throws, issue #22): the next
                         // sound starts on this track no earlier.
@@ -615,11 +626,15 @@ enum TextRenderer {
         let para = NSMutableParagraphStyle()
         para.alignment = .center
         let c = style.color
-        let attr = NSAttributedString(string: style.string, attributes: [
+        let attr = NSMutableAttributedString(string: style.string, attributes: [
             .font: font(style, size: pt),
             .foregroundColor: NSColor(srgbRed: c.r, green: c.g, blue: c.b, alpha: c.a),
             .paragraphStyle: para,
         ])
+        // Space between letters, on top of the font's kerning.
+        if let tracking = style.tracking, tracking != 0 {
+            attr.addAttribute(.tracking, value: CGFloat(tracking / 100) * pt, range: NSRange(location: 0, length: attr.length))
+        }
         let opts: NSString.DrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
         let bounds = attr.boundingRect(with: CGSize(width: renderSize.width * 0.94, height: .greatestFiniteMagnitude), options: opts)
         // Sizes given for a 1080-pixel-tall frame, at this one's size.
@@ -642,7 +657,7 @@ enum TextRenderer {
         if let shadow {
             // One shadow for the letters and their outline together, not one for each.
             let s = shadow.color
-            ctx.setShadow(offset: CGSize(width: 0, height: -CGFloat(shadow.distance) * k), blur: CGFloat(shadow.blur) * k,
+            ctx.setShadow(offset: shadow.offset(scale: k), blur: CGFloat(shadow.blur) * k,
                           color: CGColor(srgbRed: s.r, green: s.g, blue: s.b, alpha: CGFloat(shadow.opacity)))
             ctx.beginTransparencyLayer(auxiliaryInfo: nil)
         }
@@ -669,4 +684,5 @@ enum TextRenderer {
         cache[key] = image
         return image
     }
+
 }

@@ -364,7 +364,7 @@ enum MCPHandler {
         case "detach_audio": return on("detaching the sound of", clip())
         case "set_transition": return "adding a transition"
         case "set_transform": return on("framing", clip())
-        case "set_title_style": return "styling the title"
+        case "set_title_style": return (args["clip_ids"] as? [String]).map { Set($0).count > 1 } == true ? "styling titles" : "styling the title"
         case "set_sequence": return "setting up the sequence"
         case "add_track", "set_track": return "arranging tracks"
         case "set_marker", "delete_markers": return "marking moments"
