@@ -718,6 +718,32 @@ enum SelfTest {
             log("RAMP \(pass ? "OK" : "FAIL") footage=\(footage) length=\(String(format: "%.2f", rv.duration)) together=\(together) trips=\(trips) ends=\(ends) split=\(split) mirrored=\(mirrored) flat=\(flat) middle=\(middle) (\(String(format: "%.2f", mc.duration))s) export=\(exported) lasts=\(lasts) (\(String(format: "%.2f", seconds)) of \(String(format: "%.2f", p.duration)))")
             ok = ok && pass
         }
+        // Pitch at another speed: a steady speed up to double uses the time-domain method on a composition track of its
+        // own; a ramp or anything faster uses the spectral one, on the track that sound at normal speed is on.
+        do {
+            var p = Project()
+            p.assets = project.assets
+            let au = p.audioTracks[0].id
+            let plain = Clip(trackID: au, kind: .audio, assetID: video.id, start: 0, duration: 1)
+            let fast = Clip(trackID: au, kind: .audio, assetID: video.id, start: 1, duration: 1, sourceStart: 1, speed: 2)
+            let ramped = Clip(trackID: au, kind: .audio, assetID: video.id, start: 2, duration: 2, sourceStart: 3)
+            p.clips = [plain, fast, ramped]
+            p.setRamp(ids: [ramped.id], speed: 4, points: (0, 0.25, 0.75, 1), start: 1, end: 1)
+            func methods(_ p: Project) -> [AVAudioTimePitchAlgorithm?] {
+                let built = CompositionBuilder.build(project: p, media: media, renderSize: CGSize(width: 16, height: 16), includeVideo: false, includeAudio: true)
+                return (built?.audioTracks[au] ?? []).map { id in built?.audioMix?.inputParameters.first { $0.trackID == id }?.audioTimePitchAlgorithm }
+            }
+            var steady = p, ramp = p, normal = p, faster = p
+            steady.clips.removeAll { $0.id == ramped.id }
+            ramp.clips.removeAll { $0.id == fast.id }
+            normal.clips = [plain]
+            faster.clips = [plain, Clip(trackID: au, kind: .audio, assetID: video.id, start: 1, duration: 1, sourceStart: 1, speed: 3)]
+            let both = methods(p), one = methods(steady), other = methods(ramp), none = methods(normal), quick = methods(faster)
+            let pass = both == [.spectral, .timeDomain] && one == [nil, .timeDomain] && other == [.spectral] && none == [nil] && quick == [.spectral]
+            let names = [both, one, other, none, quick].map { $0.map { $0?.rawValue ?? "none" } }
+            log("SPEED PITCH \(pass ? "OK" : "FAIL") both=\(names[0]) steady=\(names[1]) ramp=\(names[2]) normal=\(names[3]) faster=\(names[4])")
+            ok = ok && pass
+        }
         // Zoom/scroll limits: whatever is asked for, the state must stay inside the bars and be stable.
         do {
             let m = EditorModel()
