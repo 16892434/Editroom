@@ -145,6 +145,8 @@ enum KeyCommands {
             for window in NSApp.windows where window.canBecomeMain {
                 window.backgroundColor = Theme.NS.panel
                 window.titlebarAppearsTransparent = true
+                // The title bar holds the tabs, which have no labels to show: no "Icon and Text" on a right-click.
+                if #available(macOS 15.0, *) { window.toolbar?.allowsDisplayModeCustomization = false }
             }
             ThemeStore.shared.apply()
         }
