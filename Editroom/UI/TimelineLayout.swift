@@ -10,7 +10,7 @@ struct TimelineLayout {
     /// being typed), to show it beside the track's number ("A1 · Voice"). Nobody who doesn't name tracks loses any timeline.
     @MainActor static func headerWidth(_ model: EditorModel) -> CGFloat {
         let p = model.project
-        return model.namingTrack != nil || p.videoTracks.contains { $0.name != nil } || p.audioTracks.contains { $0.name != nil } ? 248 : 176
+        return model.namingTrack != nil || p.videoTracks.contains { $0.name != nil } || p.audioTracks.contains { $0.name != nil } ? 232 : 176
     }
 
     struct Row {
