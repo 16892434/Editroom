@@ -2082,6 +2082,44 @@ enum SelfTest {
             log("TITLE STYLE \(titleOK ? "OK" : "FAIL") wider=\(wider) dark=\(darkOK) (\(dark(a)) \(dark(b)) \(dark(c))) opens=\(opens) kept=\(kept)")
             ok = ok && titleOK
         }
+        // Titles: tracking spreads the letters (negative draws them closer), and a shadow falls the way its angle
+        // points (180, the default, straight down); projects from before either still open.
+        do {
+            var plain = TextStyle(); plain.string = "Title"
+            var wide = plain; wide.tracking = 20
+            var tight = plain; tight.tracking = -10
+            let size = CGSize(width: 1920, height: 1080)
+            func width(_ s: TextStyle) -> CGFloat { TextRenderer.image(s, renderSize: size)?.extent.width ?? 0 }
+            let w = (width(plain), width(wide), width(tight))
+            let spreads = w.1 > w.0 + 20 && w.2 < w.0 - 20
+            // Which side of the letters the shadow lands: dark pixels' centre across, less the white ones'.
+            let ctx = CIContext()
+            func lean(_ s: TextStyle) -> CGFloat {
+                guard let img = TextRenderer.image(s, renderSize: size), let cg = ctx.createCGImage(img, from: img.extent),
+                      let data = cg.dataProvider?.data as Data? else { return 0 }
+                var dark = (0.0, 0.0), light = (0.0, 0.0)
+                for y in stride(from: 0, to: cg.height, by: 2) { for x in stride(from: 0, to: cg.width, by: 2) {
+                    let p = y * cg.bytesPerRow + x * 4
+                    guard data[p + 3] > 60 else { continue }
+                    let sum = Int(data[p]) + Int(data[p + 1]) + Int(data[p + 2])
+                    if sum < 120 { dark.0 += Double(x); dark.1 += 1 } else if sum > 600 { light.0 += Double(x); light.1 += 1 }
+                } }
+                guard dark.1 > 0, light.1 > 0 else { return 0 }
+                return CGFloat(dark.0 / dark.1 - light.0 / light.1)
+            }
+            var right = plain; right.shadow = TextShadow(opacity: 1, blur: 0, distance: 30, angle: 90)
+            var left = right; left.shadow?.angle = 270
+            let falls = lean(right) > 5 && lean(left) < -5
+            let r = TextShadow(distance: 10, angle: 90).offset(scale: 2), d = TextShadow(distance: 10).offset(scale: 2)
+            let offsets = abs(r.width - 20) < 0.001 && abs(r.height) < 0.001 && d == CGSize(width: 0, height: -20)
+            let old = try? JSONDecoder().decode(TextStyle.self, from: Data(#"{"string":"Hi","fontName":"","bold":true,"size":110,"color":{"r":1,"g":1,"b":1,"a":1},"x":0.5,"y":0.5,"shadow":{"on":true,"color":{"r":0,"g":0,"b":0,"a":1},"opacity":0.6,"blur":14,"distance":5}}"#.utf8))
+            let opens = old?.string == "Hi" && old?.tracking == nil && old?.shadow != nil && old?.shadow?.angle == nil
+            wide.shadow = right.shadow
+            let kept = (try? JSONDecoder().decode(TextStyle.self, from: JSONEncoder().encode(wide))) == wide
+            let good = spreads && falls && offsets && opens && kept
+            log("TITLE TRACKING \(good ? "OK" : "FAIL") widths=\(Int(w.0))/\(Int(w.1))/\(Int(w.2)) falls=\(falls) (\(Int(lean(right))) \(Int(lean(left)))) offsets=\(offsets) opens=\(opens) kept=\(kept)")
+            ok = ok && good
+        }
         // @folder: a folder in Media, with the folders inside it; two folders of the same name are told apart by
         // their path; Magic and the AI apps are told exactly which files it holds.
         do {
@@ -2667,6 +2705,14 @@ enum SelfTest {
                 checks["title"] = title.map { $0.text.string == "Hello" && $0.text.size == 80 && $0.text.color.r == 1 && $0.text.color.g == 0 && $0.text.x == 0.3 && !$0.text.bold } ?? false
                 checks["bad_font"] = badFont != nil
                 if checks["title"] != true, let tt = title { log("MCP MORE title: \(tt.text.string) size \(tt.text.size) colour \(MCPTools.hex(tt.text.color)) x \(tt.text.x) bold \(tt.text.bold)") }
+                // Tracking and the shadow's angle, set and read back.
+                _ = await call("set_title_style", ["clip_id": t, "tracking": -3.0, "shadow_angle": 135.0])
+                let (shown, _) = await call("get_project", [:])
+                let style = ((shown as? [String: Any])?["clips"] as? [[String: Any]])?.first { $0["id"] as? String == t }?["style"] as? [String: Any]
+                let shownShadow = style?["shadow"] as? [String: Any]
+                checks["title_tracking"] = (UUID(uuidString: t).flatMap { m.project.clip($0) }.map {
+                    $0.text.tracking == -3 && $0.text.showsShadow && $0.text.shadow?.angle == 135 } ?? false)
+                    && style?["tracking"] as? Double == -3 && shownShadow?["on"] as? Bool == true && shownShadow?["angle"] as? Double == 135
                 let s = id(await call("add_solid", ["color": "#112233", "start": 5.0, "duration": 1.0]).0)
                 _ = await call("set_solid_color", ["clip_id": s, "color": "#445566"])
                 checks["solid"] = UUID(uuidString: s).flatMap { m.project.clip($0) }.map { $0.kind == .solid && MCPTools.hex($0.color) == "#445566" } ?? false
@@ -3296,8 +3342,9 @@ enum SelfTest {
             let persisted = reloaded.combos(.snapping) == [KeyCombo("p")]
             reloaded.resetAll()
             let resetOK = ShortcutStore().combos(.snapping) == ShortcutAction.snapping.defaults
-            // Menus never get plain Delete (it would delete clips from Settings or a sheet).
-            let menuOK = reloaded.menu(.delete) == nil && reloaded.menu(.save) != nil
+            // Delete shows ⌫ in the Clip menu, and as a plain key it's one the editor hands to a text field, Settings or a
+            // sheet instead of the menu, so it never deletes clips from there.
+            let menuOK = reloaded.menu(.delete) != nil && reloaded.isTypedMenuKey(KeyCombo("delete")) && reloaded.menu(.save) != nil
             let good = findOK && moved && stealOK && persisted && resetOK && menuOK
             log("SHORTCUTS \(good ? "OK" : "FAIL") find=\(findOK) move=\(moved) steal=\(stealOK) saved=\(persisted) reset=\(resetOK) menu=\(menuOK)")
             ok = ok && good

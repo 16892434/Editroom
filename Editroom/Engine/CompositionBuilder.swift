@@ -615,11 +615,15 @@ enum TextRenderer {
         let para = NSMutableParagraphStyle()
         para.alignment = .center
         let c = style.color
-        let attr = NSAttributedString(string: style.string, attributes: [
+        let attr = NSMutableAttributedString(string: style.string, attributes: [
             .font: font(style, size: pt),
             .foregroundColor: NSColor(srgbRed: c.r, green: c.g, blue: c.b, alpha: c.a),
             .paragraphStyle: para,
         ])
+        // Space between letters, on top of the font's kerning.
+        if let tracking = style.tracking, tracking != 0 {
+            attr.addAttribute(.tracking, value: CGFloat(tracking / 100) * pt, range: NSRange(location: 0, length: attr.length))
+        }
         let opts: NSString.DrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
         let bounds = attr.boundingRect(with: CGSize(width: renderSize.width * 0.94, height: .greatestFiniteMagnitude), options: opts)
         // Sizes given for a 1080-pixel-tall frame, at this one's size.
@@ -642,7 +646,7 @@ enum TextRenderer {
         if let shadow {
             // One shadow for the letters and their outline together, not one for each.
             let s = shadow.color
-            ctx.setShadow(offset: CGSize(width: 0, height: -CGFloat(shadow.distance) * k), blur: CGFloat(shadow.blur) * k,
+            ctx.setShadow(offset: shadow.offset(scale: k), blur: CGFloat(shadow.blur) * k,
                           color: CGColor(srgbRed: s.r, green: s.g, blue: s.b, alpha: CGFloat(shadow.opacity)))
             ctx.beginTransparencyLayer(auxiliaryInfo: nil)
         }
@@ -669,4 +673,5 @@ enum TextRenderer {
         cache[key] = image
         return image
     }
+
 }
