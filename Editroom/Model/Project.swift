@@ -70,6 +70,9 @@ struct TextStyle: Codable, Hashable {
     var outline: TextOutline?
     /// A soft shadow under the letters; nil until one is set.
     var shadow: TextShadow?
+    /// Space added between letters, as a percentage of the type size (negative draws them closer), on top of the
+    /// font's own kerning; nil is the font's own spacing.
+    var tracking: Double?
 
     var showsOutline: Bool { outline?.on == true && (outline?.width ?? 0) > 0 }
     var showsShadow: Bool { shadow?.on == true }
@@ -82,7 +85,7 @@ struct TextOutline: Codable, Hashable {
     var width: Double = 6
 }
 
-/// A title's drop shadow: straight down by `distance`, softened by `blur`, both in points of a 1080-pixel-tall
+/// A title's drop shadow: `distance` away towards `angle`, softened by `blur`, both in points of a 1080-pixel-tall
 /// frame; `opacity` 0-1.
 struct TextShadow: Codable, Hashable {
     var on = true
@@ -90,6 +93,16 @@ struct TextShadow: Codable, Hashable {
     var opacity: Double = 0.6
     var blur: Double = 14
     var distance: Double = 5
+    /// Which way the shadow falls, in degrees clockwise from straight up: 90 is right, 180 (and nil) straight down.
+    var angle: Double?
+
+    /// The shadow's offset at `scale` points per point, in y-up coordinates (Core Graphics and Core Image).
+    func offset(scale: CGFloat) -> CGSize {
+        // Straight down exactly, as before angles, rather than what sin and cos give for 180°.
+        guard let angle else { return CGSize(width: 0, height: -CGFloat(distance) * scale) }
+        let a = angle * .pi / 180
+        return CGSize(width: CGFloat(sin(a) * distance) * scale, height: CGFloat(cos(a) * distance) * scale)
+    }
 }
 
 enum FadeCurve: String, Codable, CaseIterable {

@@ -543,6 +543,84 @@ final class ExportJob {
         }
         writer.startSession(atSourceTime: .zero)
 
+        let lock = NSLock()
+        var completed = false
+        // Set by whichever ends the export first: the watchdog, or the tracks running out.
+        var claimed = false
+        // Time awake, so a Mac that slept mid-export isn't taken for a stall.
+        var lastActivity = ProcessInfo.processInfo.systemUptime
+        let watchdog = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+        // One for each track, held while it reads or appends a sample: the reader and writer mustn't be
+        // cancelled from another thread in the middle of either (cancelling the reader under a read crashes).
+        let busy = pairs.map { _ in NSLock() }
+
+        func touch() {
+            lock.lock()
+            lastActivity = ProcessInfo.processInfo.systemUptime
+            lock.unlock()
+        }
+
+        func stopped() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return claimed
+        }
+
+        func finish(_ error: Error?) {
+            lock.lock()
+            guard !completed else { lock.unlock(); return }
+            completed = true
+            lock.unlock()
+            watchdog.cancel()
+            completion(error)
+        }
+
+        // Detect VideoToolbox / AVAssetWriter stalls or silent failures so exports never hang forever.
+        watchdog.schedule(deadline: .now() + 5, repeating: 5)
+        watchdog.setEventHandler { [weak self] in
+            guard let self else { watchdog.cancel(); return }
+            if self.cancelled { return }
+            lock.lock()
+            let done = completed
+            let taken = claimed
+            let idle = ProcessInfo.processInfo.systemUptime - lastActivity
+            lock.unlock()
+            if done { watchdog.cancel(); return }
+            if taken {
+                // Either this watchdog has ended the export, or the writer is finishing: a failure there still ends it.
+                if self.writer.status == .failed { finish(self.writer.error ?? Cancelled()) }
+                return
+            }
+
+            let error: Error
+            if self.reader.status == .failed || self.writer.status == .failed {
+                error = self.reader.error ?? self.writer.error
+                    ?? NSError(domain: "Editroom", code: 5, userInfo: [NSLocalizedDescriptionKey: "Export failed unexpectedly."])
+            } else if idle >= 90 {
+                error = NSError(domain: "Editroom", code: 6, userInfo: [
+                    NSLocalizedDescriptionKey: "Export stalled — the video encoder stopped responding. Try exporting at a lower resolution or shorter segment."
+                ])
+            } else {
+                return
+            }
+            lock.lock()
+            if claimed { lock.unlock(); return }
+            claimed = true
+            lock.unlock()
+
+            // With no read or append under way the reader and writer can be cancelled from here. If a track is
+            // stuck in one, the export is reported as over and the reader is cancelled once that call returns.
+            let held = busy.filter { $0.lock(before: Date().addingTimeInterval(2)) }
+            if held.count == busy.count {
+                self.reader.cancelReading()
+                self.writer.cancelWriting()
+            }
+            held.forEach { $0.unlock() }
+            try? FileManager.default.removeItem(at: self.url)
+            finish(error)
+        }
+        watchdog.resume()
+
         let group = DispatchGroup()
         let total = max(duration, 0.001)
         for (index, pair) in pairs.enumerated() {
@@ -553,68 +631,93 @@ final class ExportJob {
             // The limiter's last moments, once the sound has all been read, still to go in.
             var tail: CMSampleBuffer?
             var tailDone = false
+            var trackFinished = false
+            func finishTrack() {
+                guard !trackFinished else { return }
+                trackFinished = true
+                busy[index].withLock { input.markAsFinished() }
+                group.leave()
+            }
             group.enter()
             input.requestMediaDataWhenReady(on: queue) { [weak self] in
                 while input.isReadyForMoreMediaData {
-                    guard let self, !self.cancelled else {
-                        input.markAsFinished()
-                        group.leave()
-                        return
-                    }
-                    if let t = tail {
-                        tail = nil
-                        tailDone = true
-                        if !input.append(t) { input.markAsFinished(); group.leave(); return }
-                        continue
-                    }
-                    guard var sample = output.copyNextSampleBuffer() else {
-                        if limiting, !tailDone, let t = self.limitedTail() {
-                            tail = t
-                            continue
+                    let keepGoing = autoreleasepool { () -> Bool in
+                        guard let self, !self.cancelled, !stopped() else {
+                            finishTrack()
+                            return false
                         }
-                        input.markAsFinished()
-                        group.leave()
-                        return
-                    }
-                    if limiting {
-                        guard let limited = self.limited(sample) else { continue }
-                        sample = limited
-                    }
-                    if index == 0 {
-                        let p = CMSampleBufferGetPresentationTimeStamp(sample).seconds / total
-                        if p - lastReported >= 0.005 {
-                            lastReported = p
-                            progress(min(1, p))
+                        if let t = tail {
+                            tail = nil
+                            tailDone = true
+                            if !busy[index].withLock({ input.append(t) }) || stopped() { finishTrack(); return false }
+                            touch()
+                            return true
                         }
+                        let next = busy[index].withLock { output.copyNextSampleBuffer() }
+                        if stopped() { finishTrack(); return false }
+                        guard var sample = next else {
+                            if limiting, !tailDone, let t = self.limitedTail() {
+                                tail = t
+                                return true
+                            }
+                            finishTrack()
+                            return false
+                        }
+                        if limiting {
+                            guard let limited = self.limited(sample) else { return true }
+                            sample = limited
+                        }
+                        if index == 0 {
+                            let p = CMSampleBufferGetPresentationTimeStamp(sample).seconds / total
+                            if p - lastReported >= 0.005 {
+                                lastReported = p
+                                progress(min(1, p))
+                            }
+                        }
+                        // Frames are Rec.709 once composited (HLG in an HDR project), whatever the sources were. Without
+                        // this the encoder sees a source's tags (or ICC profile) and converts the colours a second time.
+                        if let frame = CMSampleBufferGetImageBuffer(sample) {
+                            TimelineCompositor.tag(frame, hdr: self.hdr)
+                        }
+                        if !busy[index].withLock({ input.append(sample) }) || stopped() {
+                            finishTrack()
+                            return false
+                        }
+                        touch()
+                        return true
                     }
-                    // Frames are Rec.709 once composited (HLG in an HDR project), whatever the sources were. Without
-                    // this the encoder sees a source's tags (or ICC profile) and converts the colours a second time.
-                    if let frame = CMSampleBufferGetImageBuffer(sample) {
-                        TimelineCompositor.tag(frame, hdr: self.hdr)
-                    }
-                    if !input.append(sample) {
-                        input.markAsFinished()
-                        group.leave()
-                        return
-                    }
+                    if !keepGoing { return }
                 }
             }
         }
 
         group.notify(queue: .global(qos: .userInitiated)) { [self] in
+            lock.lock()
+            let byWatchdog = claimed
+            claimed = true
+            lock.unlock()
+            if byWatchdog {
+                // The watchdog has ended the export and removed the file. No track is reading now, so the reader
+                // can go if the watchdog had to leave it (the locks keep this apart from a watchdog still at work).
+                // Not the writer: cancelling it removes whatever is at its path, by now perhaps a newer export.
+                busy.forEach { $0.lock() }
+                reader.cancelReading()
+                busy.forEach { $0.unlock() }
+                return
+            }
             if cancelled {
                 reader.cancelReading()
                 writer.cancelWriting()
                 try? FileManager.default.removeItem(at: url)
-                completion(Cancelled())
+                finish(Cancelled())
             } else if reader.status == .failed {
                 writer.cancelWriting()
-                completion(reader.error ?? Cancelled())
+                finish(reader.error ?? Cancelled())
             } else if writer.status == .failed {
-                completion(writer.error ?? Cancelled())
+                finish(writer.error ?? Cancelled())
             } else {
                 writer.finishWriting { [self] in
-                    completion(writer.status == .completed ? nil : (writer.error ?? Cancelled()))
+                    finish(writer.status == .completed ? nil : (writer.error ?? Cancelled()))
                 }
             }
         }

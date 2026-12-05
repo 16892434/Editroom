@@ -1318,6 +1318,11 @@ final class EditorModel: ObservableObject {
         let onScreen = NSApp.windows.contains { $0.identifier?.rawValue.hasPrefix("main") == true && $0.occlusionState.contains(.visible) }
         if onScreen, CACurrentMediaTime() - lastTick > 0.1 {
             startOnTick = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                guard let self, self.startOnTick, self.isPlaying else { return }
+                self.startOnTick = false
+                self.engine.play(from: self.playhead)
+            }
         } else {
             engine.play(from: playhead)
         }
