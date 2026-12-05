@@ -9,7 +9,7 @@ struct TimelinePanel: View {
             Hairline()
             HStack(spacing: 0) {
                 TrackHeaders(model: model, view: model.view)
-                    .frame(width: TimelineLayout.headerWidth)
+                    .frame(width: TimelineLayout.headerWidth(model))
                 Hairline(vertical: true)
                 VStack(spacing: 0) {
                     HStack(spacing: 0) {
@@ -480,24 +480,24 @@ struct TrackHeaders: View {
                     TrackHeader(model: model, track: row.track,
                                 label: (row.track.kind == .video ? "V" : "A") + "\(row.index + 1)",
                                 canDelete: model.project.tracks(row.track.kind).count > 1)
-                        .frame(width: TimelineLayout.headerWidth, height: row.height)
+                        .frame(width: TimelineLayout.headerWidth(model), height: row.height)
                         .offset(y: ruler + row.y - view.scrollY)
                 }
                 if let cy = layout.captionY, let track = model.project.captions {
                     CaptionHeader(model: model, track: track)
-                        .frame(width: TimelineLayout.headerWidth, height: TimelineLayout.captionRow)
+                        .frame(width: TimelineLayout.headerWidth(model), height: TimelineLayout.captionRow)
                         .offset(y: ruler + cy - view.scrollY)
                 }
                 AddTrackButton(label: "Video") { model.addTrack(.video) }
-                    .frame(width: TimelineLayout.headerWidth, height: TimelineLayout.zone)
+                    .frame(width: TimelineLayout.headerWidth(model), height: TimelineLayout.zone)
                     .offset(y: ruler + layout.videoZoneY - view.scrollY)
                 AddTrackButton(label: "Audio") { model.addTrack(.audio) }
-                    .frame(width: TimelineLayout.headerWidth, height: TimelineLayout.zone)
+                    .frame(width: TimelineLayout.headerWidth(model), height: TimelineLayout.zone)
                     .offset(y: ruler + layout.audioZoneY - view.scrollY)
 
                 // Corner above the headers, level with the ruler.
                 Theme.panel
-                    .frame(width: TimelineLayout.headerWidth, height: ruler)
+                    .frame(width: TimelineLayout.headerWidth(model), height: ruler)
                     .overlay(Hairline(), alignment: .bottom)
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
@@ -574,24 +574,24 @@ struct TrackHeader: View {
     let track: Track
     let label: String
     let canDelete: Bool
-    @State private var renaming = false
     @State private var draft = ""
-    @FocusState private var nameFocused: Bool
+    @FocusState private var typing: Bool
 
     private func update(_ body: @escaping (inout Track) -> Void) {
         model.mutate { $0.updateTrack(track.id, body) }
     }
 
-    private func startRenaming() {
-        guard !renaming else { return }
+    /// Starts typing the track's name in its header (the column widens for it).
+    private func rename() {
         draft = track.name ?? ""
-        renaming = true
-        DispatchQueue.main.async { nameFocused = true }
+        model.namingTrack = track.id
+        DispatchQueue.main.async { typing = true }
     }
 
-    private func finishRenaming(keep: Bool) {
-        guard renaming else { return }
-        renaming = false
+    /// Return or clicking away keeps the name (empty takes it off); Esc leaves it as it was.
+    private func finishNaming(keep: Bool) {
+        guard model.namingTrack == track.id else { return }
+        model.namingTrack = nil
         var renamed = track
         renamed.rename(draft)
         let name = renamed.name
@@ -602,6 +602,7 @@ struct TrackHeader: View {
         let off = track.locked || (track.kind == .video ? track.hidden : !model.project.isAudible(track))
         let name = track.name ?? ""
         HStack(spacing: 3) {
+            // The number, then the name if the track has one ("A1 · Voice"). Double-click to name it.
             HStack(spacing: 1) {
                 Text(label)
                     .font(Theme.mono(11.5, .semibold))
@@ -612,8 +613,33 @@ struct TrackHeader: View {
                         .foregroundStyle(Theme.accent)
                         .help("Ducks under another track")
                 }
+                if model.namingTrack == track.id {
+                    TextField("Name", text: $draft)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(Theme.text)
+                        .padding(.horizontal, 4)
+                        .frame(height: 20)
+                        .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Theme.field))
+                        .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Theme.text.opacity(typing ? 0.85 : 0)))
+                        .focused($typing)
+                        .onSubmit { finishNaming(keep: true) }
+                        .onExitCommand { finishNaming(keep: false) }
+                        .onChange(of: typing) { _, now in if !now { finishNaming(keep: true) } }
+                        .padding(.leading, 3)
+                } else if !name.isEmpty {
+                    Text("· " + name)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(off ? Theme.textFaint : Theme.textDim)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .padding(.leading, 3)
+                        .help(name)
+                }
             }
-            .frame(width: 24, alignment: .leading)
+            .frame(width: TimelineLayout.headerWidth(model) - 152, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture(count: 2) { rename() }
             if track.kind == .audio {
                 LetterToggle(letter: "M", on: track.muted, color: Theme.text, help: "Mute") { update { $0.muted.toggle() } }
                 LetterToggle(letter: "S", on: track.solo, color: Theme.text, help: "Solo") { update { $0.solo.toggle() } }
@@ -625,37 +651,8 @@ struct TrackHeader: View {
             MiniKey(symbol: "lock", on: track.locked, help: track.locked ? "Unlock" : "Lock") {
                 update { $0.locked.toggle() }
             }
-            if renaming {
-                TextField("Track name", text: $draft)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(Theme.text)
-                    .padding(.horizontal, 5)
-                    .frame(height: 20)
-                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Theme.field))
-                    .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Theme.text.opacity(nameFocused ? 0.85 : 0)))
-                    .focused($nameFocused)
-                    .onSubmit { finishRenaming(keep: true) }
-                    .onExitCommand { finishRenaming(keep: false) }
-                    .onChange(of: nameFocused) { _, focused in if !focused { finishRenaming(keep: true) } }
-                    .padding(.leading, 3)
-            } else {
-                // The name and the room after it: double-click there to name the track (not on its switches).
-                HStack(spacing: 0) {
-                    Text(name)
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(off ? Theme.textFaint : Theme.textDim)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .padding(.leading, name.isEmpty ? 0 : 4)
-                        .help(name)
-                    Spacer(minLength: 0)
-                }
-                .frame(maxHeight: .infinity)
-                .contentShape(Rectangle())
-                .onTapGesture(count: 2) { startRenaming() }
-            }
-            if track.kind == .audio, !renaming {
+            Spacer(minLength: 0)
+            if track.kind == .audio {
                 GainPill(db: track.gainDB) { value in
                     model.live(autoCommit: false) { $0.updateTrack(track.id) { $0.gainDB = value } }
                 } onEnd: {
@@ -673,7 +670,7 @@ struct TrackHeader: View {
         .background(Theme.panel)
         .overlay(Hairline(), alignment: .bottom)
         .contextMenu {
-            Button(name.isEmpty ? "Name Track…" : "Rename Track…") { startRenaming() }
+            Button(name.isEmpty ? "Name Track…" : "Rename Track…") { rename() }
             if !name.isEmpty { Button("Clear Name") { update { $0.name = nil } } }
             Divider()
             if track.kind == .audio {

@@ -103,6 +103,8 @@ final class EditorModel: ObservableObject {
     /// Files in linked folders that couldn't be imported, left alone from then on.
     private var unreadable = Set<String>()
     @Published var tool: Tool = .move
+    /// The track whose name is being typed in its header (the headers' column is wide meanwhile).
+    @Published var namingTrack: UUID?
     @Published var snapping = true
     /// Skimming: hovering over the timeline shows that frame in the viewer without moving the playhead.
     @Published var skimming = UserDefaults.standard.object(forKey: "skimming") as? Bool ?? true {

@@ -146,7 +146,7 @@ final class TimelineCanvas: NSView {
     /// The track headers beside the timeline, in window coordinates: a drop over them lands at the start of that row.
     var headersInWindow: CGRect {
         let frame = convert(bounds, to: nil)
-        return CGRect(x: frame.minX - TimelineLayout.headerWidth - 1, y: frame.minY, width: TimelineLayout.headerWidth + 1, height: frame.height)
+        return CGRect(x: frame.minX - TimelineLayout.headerWidth(self.model) - 1, y: frame.minY, width: TimelineLayout.headerWidth(self.model) + 1, height: frame.height)
     }
 
     /// The window's timeline, for the magic overlay.
@@ -192,8 +192,8 @@ final class TimelineCanvas: NSView {
             MainActor.assumeIsolated {
                 guard let self, let window = self.window, event.window === window else { return event }
                 let frame = self.convert(self.bounds, to: nil)
-                let headers = CGRect(x: frame.minX - TimelineLayout.headerWidth - 1, y: frame.minY,
-                                     width: TimelineLayout.headerWidth + 1, height: frame.height)
+                let headers = CGRect(x: frame.minX - TimelineLayout.headerWidth(self.model) - 1, y: frame.minY,
+                                     width: TimelineLayout.headerWidth(self.model) + 1, height: frame.height)
                 guard headers.contains(event.locationInWindow) else { return event }
                 if event.type == .magnify { self.magnify(with: event) } else { self.scrollWheel(with: event) }
                 return nil
