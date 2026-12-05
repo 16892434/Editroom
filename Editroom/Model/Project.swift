@@ -24,8 +24,16 @@ struct Track: Identifiable, Codable, Hashable {
     /// Audio only: this track is turned down while the named track has sound, such as music under a voice.
     var duckUnder: UUID?
     var duckDB: Double = -12
+    /// What the person calls this track, shown in its header next to V1/A1; nil (or empty) is unnamed.
+    var name: String?
 
     init(kind: TrackKind) { self.kind = kind }
+
+    /// Names the track, without spaces round the name; a blank one leaves it unnamed.
+    mutating func rename(_ newName: String) {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        name = trimmed.isEmpty ? nil : trimmed
+    }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -38,6 +46,7 @@ struct Track: Identifiable, Codable, Hashable {
         locked = try c.decodeIfPresent(Bool.self, forKey: .locked) ?? false
         duckUnder = try c.decodeIfPresent(UUID.self, forKey: .duckUnder)
         duckDB = try c.decodeIfPresent(Double.self, forKey: .duckDB) ?? -12
+        name = try c.decodeIfPresent(String.self, forKey: .name)
     }
 }
 

@@ -6,7 +6,12 @@ struct TimelineLayout {
     static let zone: CGFloat = 26
     static let gap: CGFloat = 1
     static let divider: CGFloat = 9
-    static let headerWidth: CGFloat = 176
+    /// The track headers' column: as it always was, and wider once a track in the project has a name (or while one's
+    /// being typed), to show it beside the track's number ("A1 · Voice"). Nobody who doesn't name tracks loses any timeline.
+    @MainActor static func headerWidth(_ model: EditorModel) -> CGFloat {
+        let p = model.project
+        return model.namingTrack != nil || p.videoTracks.contains { $0.name != nil } || p.audioTracks.contains { $0.name != nil } ? 248 : 176
+    }
 
     struct Row {
         let track: Track

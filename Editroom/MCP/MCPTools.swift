@@ -872,10 +872,14 @@ enum MCPTools {
     }
 
     private static func projectJSON(_ p: Project, title: String, playhead: Double) -> [String: Any] {
+        func labelled(_ d: [String: Any], _ t: Track) -> [String: Any] {
+            guard let label = t.name, !label.isEmpty else { return d }
+            return d.merging(["label": label]) { $1 }
+        }
         let tracks = p.videoTracks.enumerated().reversed().map { i, t in
-            ["name": "V\(i + 1)", "kind": "video", "hidden": t.hidden, "locked": t.locked] as [String: Any]
+            labelled(["name": "V\(i + 1)", "kind": "video", "hidden": t.hidden, "locked": t.locked], t)
         } + p.audioTracks.enumerated().map { i, t in
-            ["name": "A\(i + 1)", "kind": "audio", "muted": t.muted, "solo": t.solo, "locked": t.locked, "gain_db": t.gainDB] as [String: Any]
+            labelled(["name": "A\(i + 1)", "kind": "audio", "muted": t.muted, "solo": t.solo, "locked": t.locked, "gain_db": t.gainDB], t)
         }
         let clips = p.clips.sorted {
             (trackName($0.trackID, p), $0.start) < (trackName($1.trackID, p), $1.start)
@@ -988,8 +992,9 @@ extension MCPTools {
             tool("detach_audio", "Detach audio", "Unlinks a video from its sound, so each can be moved, trimmed or deleted on its own.", ["clip_id": str("The video's or its sound's id.")], required: ["clip_id"]),
             tool("duplicate_clip", "Duplicate clip", "Copies a clip (and anything linked to it) to another time.",
                  ["clip_id": str("A clip's id."), "start": num("Where the copy starts (default: straight after the clip).")], required: ["clip_id"]),
-            tool("set_track", "Set track", "A track's switches and level.",
-                 ["track": str("V1, V2… or A1, A2…"), "hidden": ["type": "boolean", "description": "Video tracks."], "muted": ["type": "boolean", "description": "Audio tracks."],
+            tool("set_track", "Set track", "A track's label, switches and level.",
+                 ["track": str("V1, V2… or A1, A2…"), "label": str("The track's label, shown in its header next to V1/A1 (empty clears it)."),
+                  "hidden": ["type": "boolean", "description": "Video tracks."], "muted": ["type": "boolean", "description": "Audio tracks."],
                   "solo": ["type": "boolean", "description": "Audio tracks."], "locked": ["type": "boolean"], "gain_db": num("Audio tracks, -60...12.")],
                  required: ["track"]),
             tool("add_solid", "Add solid", "Adds a solid color (a background, a flash, a color card).",
@@ -1539,11 +1544,13 @@ extension MCPTools {
             let id = p.tracks(kind)[i - 1].id
             let hidden = args["hidden"] as? Bool, muted = args["muted"] as? Bool, solo = args["solo"] as? Bool, locked = args["locked"] as? Bool
             let gain = double(args["gain_db"]).map { $0.clamped(to: -60...12) }
-            guard hidden != nil || muted != nil || solo != nil || locked != nil || gain != nil else {
-                throw MCPToolError("Give hidden, muted, solo, locked or gain_db.")
+            let label = args["label"] as? String
+            guard label != nil || hidden != nil || muted != nil || solo != nil || locked != nil || gain != nil else {
+                throw MCPToolError("Give label, hidden, muted, solo, locked or gain_db.")
             }
             try await perform([.change(nil, "Track") { q in
                 func edit(_ t: inout Track) {
+                    if let label { t.rename(label) }
                     if let hidden { t.hidden = hidden }
                     if let muted { t.muted = muted }
                     if let solo { t.solo = solo }
@@ -1554,7 +1561,7 @@ extension MCPTools {
                 if let j = q.audioTracks.firstIndex(where: { $0.id == id }) { edit(&q.audioTracks[j]) }
             }], model, who, draft)
             let t = now().tracks(kind)[i - 1]
-            return json(["track": n, "hidden": t.hidden, "muted": t.muted, "solo": t.solo, "locked": t.locked, "gain_db": round3(t.gainDB)])
+            return json(["track": n, "label": t.name ?? "", "hidden": t.hidden, "muted": t.muted, "solo": t.solo, "locked": t.locked, "gain_db": round3(t.gainDB)])
 
         case "add_solid":
             let color = try colorArg(args["color"]) ?? .black
