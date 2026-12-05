@@ -2947,7 +2947,12 @@ enum SelfTest {
                     && server?["type"] as? String == "binary" && (manifest["tools"] as? [Any])?.count == MCPTools.definitions.count
                     && script.contains("--mcp") && fm.isExecutableFile(atPath: launcher.path)
                     && fm.fileExists(atPath: out.appendingPathComponent("icon.png").path)
-                // The launcher really reaches the server (which answers on this thread, so wait elsewhere).
+                // The launcher really reaches the server (which answers on this thread, so wait elsewhere). With Claude
+                // switched off on this Mac (Settings > Magic) the server rightly says it's disconnected, so Claude is on for
+                // this one check and back as it was after.
+                let claudeWasOff = AgentConnect.shared.claudeAppOff
+                AgentConnect.shared.claudeAppOff = false
+                defer { AgentConnect.shared.claudeAppOff = claudeWasOff }
                 MCPServer.shared.start()
                 try? await Task.sleep(nanoseconds: 300_000_000)
                 let path = launcher.path
