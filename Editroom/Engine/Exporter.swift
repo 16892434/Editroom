@@ -545,14 +545,25 @@ final class ExportJob {
 
         let lock = NSLock()
         var completed = false
-        var finishing = false
-        var lastActivity = CFAbsoluteTimeGetCurrent()
+        // Set by whichever ends the export first: the watchdog, or the tracks running out.
+        var claimed = false
+        // Time awake, so a Mac that slept mid-export isn't taken for a stall.
+        var lastActivity = ProcessInfo.processInfo.systemUptime
         let watchdog = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+        // One for each track, held while it reads or appends a sample: the reader and writer mustn't be
+        // cancelled from another thread in the middle of either (cancelling the reader under a read crashes).
+        let busy = pairs.map { _ in NSLock() }
 
         func touch() {
             lock.lock()
-            lastActivity = CFAbsoluteTimeGetCurrent()
+            lastActivity = ProcessInfo.processInfo.systemUptime
             lock.unlock()
+        }
+
+        func stopped() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return claimed
         }
 
         func finish(_ error: Error?) {
@@ -571,26 +582,42 @@ final class ExportJob {
             if self.cancelled { return }
             lock.lock()
             let done = completed
-            let isFinishing = finishing
-            let idle = CFAbsoluteTimeGetCurrent() - lastActivity
+            let taken = claimed
+            let idle = ProcessInfo.processInfo.systemUptime - lastActivity
             lock.unlock()
             if done { watchdog.cancel(); return }
-
-            if self.reader.status == .failed || self.writer.status == .failed {
-                let err = self.reader.error ?? self.writer.error
-                    ?? NSError(domain: "Editroom", code: 5, userInfo: [NSLocalizedDescriptionKey: "Export failed unexpectedly."])
-                self.reader.cancelReading()
-                self.writer.cancelWriting()
-                try? FileManager.default.removeItem(at: self.url)
-                finish(err)
-            } else if !isFinishing, idle >= 90 {
-                self.reader.cancelReading()
-                self.writer.cancelWriting()
-                try? FileManager.default.removeItem(at: self.url)
-                finish(NSError(domain: "Editroom", code: 6, userInfo: [
-                    NSLocalizedDescriptionKey: "Export stalled — the video encoder stopped responding. Try exporting at a lower resolution or shorter segment."
-                ]))
+            if taken {
+                // Either this watchdog has ended the export, or the writer is finishing: a failure there still ends it.
+                if self.writer.status == .failed { finish(self.writer.error ?? Cancelled()) }
+                return
             }
+
+            let error: Error
+            if self.reader.status == .failed || self.writer.status == .failed {
+                error = self.reader.error ?? self.writer.error
+                    ?? NSError(domain: "Editroom", code: 5, userInfo: [NSLocalizedDescriptionKey: "Export failed unexpectedly."])
+            } else if idle >= 90 {
+                error = NSError(domain: "Editroom", code: 6, userInfo: [
+                    NSLocalizedDescriptionKey: "Export stalled — the video encoder stopped responding. Try exporting at a lower resolution or shorter segment."
+                ])
+            } else {
+                return
+            }
+            lock.lock()
+            if claimed { lock.unlock(); return }
+            claimed = true
+            lock.unlock()
+
+            // With no read or append under way the reader and writer can be cancelled from here. If a track is
+            // stuck in one, the export is reported as over and the reader is cancelled once that call returns.
+            let held = busy.filter { $0.lock(before: Date().addingTimeInterval(2)) }
+            if held.count == busy.count {
+                self.reader.cancelReading()
+                self.writer.cancelWriting()
+            }
+            held.forEach { $0.unlock() }
+            try? FileManager.default.removeItem(at: self.url)
+            finish(error)
         }
         watchdog.resume()
 
@@ -608,25 +635,27 @@ final class ExportJob {
             func finishTrack() {
                 guard !trackFinished else { return }
                 trackFinished = true
-                input.markAsFinished()
+                busy[index].withLock { input.markAsFinished() }
                 group.leave()
             }
             group.enter()
             input.requestMediaDataWhenReady(on: queue) { [weak self] in
                 while input.isReadyForMoreMediaData {
                     let keepGoing = autoreleasepool { () -> Bool in
-                        guard let self, !self.cancelled else {
+                        guard let self, !self.cancelled, !stopped() else {
                             finishTrack()
                             return false
                         }
                         if let t = tail {
                             tail = nil
                             tailDone = true
-                            if !input.append(t) { finishTrack(); return false }
+                            if !busy[index].withLock({ input.append(t) }) || stopped() { finishTrack(); return false }
                             touch()
                             return true
                         }
-                        guard var sample = output.copyNextSampleBuffer() else {
+                        let next = busy[index].withLock { output.copyNextSampleBuffer() }
+                        if stopped() { finishTrack(); return false }
+                        guard var sample = next else {
                             if limiting, !tailDone, let t = self.limitedTail() {
                                 tail = t
                                 return true
@@ -650,7 +679,7 @@ final class ExportJob {
                         if let frame = CMSampleBufferGetImageBuffer(sample) {
                             TimelineCompositor.tag(frame, hdr: self.hdr)
                         }
-                        if !input.append(sample) {
+                        if !busy[index].withLock({ input.append(sample) }) || stopped() {
                             finishTrack()
                             return false
                         }
@@ -663,6 +692,19 @@ final class ExportJob {
         }
 
         group.notify(queue: .global(qos: .userInitiated)) { [self] in
+            lock.lock()
+            let byWatchdog = claimed
+            claimed = true
+            lock.unlock()
+            if byWatchdog {
+                // The watchdog has ended the export and removed the file. No track is reading now, so the reader
+                // can go if the watchdog had to leave it (the locks keep this apart from a watchdog still at work).
+                // Not the writer: cancelling it removes whatever is at its path, by now perhaps a newer export.
+                busy.forEach { $0.lock() }
+                reader.cancelReading()
+                busy.forEach { $0.unlock() }
+                return
+            }
             if cancelled {
                 reader.cancelReading()
                 writer.cancelWriting()
@@ -674,9 +716,6 @@ final class ExportJob {
             } else if writer.status == .failed {
                 finish(writer.error ?? Cancelled())
             } else {
-                lock.lock()
-                finishing = true
-                lock.unlock()
                 writer.finishWriting { [self] in
                     finish(writer.status == .completed ? nil : (writer.error ?? Cancelled()))
                 }
