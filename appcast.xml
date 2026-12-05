@@ -3,15 +3,15 @@
   <channel>
     <title>Editroom</title>
     <item>
-      <title>Version 1.2.7</title>
-      <pubDate>Fri, 04 Dec 2026 17:13:34 +0000</pubDate>
-      <sparkle:version>28</sparkle:version>
-      <sparkle:shortVersionString>1.2.7</sparkle:shortVersionString>
+      <title>Version 1.2.8</title>
+      <pubDate>Fri, 04 Dec 2026 21:56:04 +0000</pubDate>
+      <sparkle:version>29</sparkle:version>
+      <sparkle:shortVersionString>1.2.8</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-      <link>https://github.com/robbietilton/Editroom/releases/tag/v1.2.7</link>
-      <changes><![CDATA[Improved reliability and memory usage on long, high-resolution exports
-Exports now detect encoder stalls and report an error instead of hanging indefinitely]]></changes>
-      <enclosure url="https://github.com/robbietilton/Editroom/releases/download/v1.2.7/Editroom.dmg" sparkle:edSignature="dLBiObd1WBOetUPSSM8eOukw9bCdIxDvP6BJmbL9D9EGqmyDkuwW2ksBKqMYwq+8OLTnpSVH+MiRf62tBQoUCw==" length="13658466" type="application/octet-stream"/>
+      <link>https://github.com/robbietilton/Editroom/releases/tag/v1.2.8</link>
+      <changes><![CDATA[Improved timeline playback reliability during long editing sessions
+Polished the app update installation prompt]]></changes>
+      <enclosure url="https://github.com/robbietilton/Editroom/releases/download/v1.2.8/Editroom.dmg" sparkle:edSignature="AMG6hSoMiuPR8aiqmO6dIB8FDpqffCLbRCaKZsIiy8dkY+Wy4Jr/cGjPksk6CZ6L/JEjucolYg2dfG9c8cX1AQ==" length="13659505" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>

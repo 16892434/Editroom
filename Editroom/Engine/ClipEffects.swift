@@ -263,7 +263,8 @@ enum ClipEffects {
                 shade = shade.applyingGaussianBlur(sigma: sigma)
             }
         }
-        shade = shade.transformed(by: CGAffineTransform(translationX: 0, y: -shadow.distance * k))
+        let offset = shadow.offset(scale: k)
+        shade = shade.transformed(by: CGAffineTransform(translationX: offset.width, y: offset.height))
         return image.composited(over: shade)
     }
 }
