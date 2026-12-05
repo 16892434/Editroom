@@ -502,6 +502,8 @@ struct TrackHeaders: View {
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
             .clipped()
+            // Clipping only hides headers scrolled off the top. Without a content shape they'd still take clicks meant for the toolbar above.
+            .contentShape(Rectangle())
         }
         .background(Theme.bg)
     }
