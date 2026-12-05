@@ -290,7 +290,7 @@ enum MCPTools {
             let words = (args["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !words.isEmpty else { throw MCPToolError("The title needs some text.") }
             let start = max(0, (args["start"] as? Double) ?? 0)
-            let length = max(0.2, (args["duration"] as? Double) ?? 3)
+            let length = max(1 / p.fps, (args["duration"] as? Double) ?? 3)
             let track: UUID
             var edits: [MagicEdit] = []
             if let name = args["track"] as? String {
@@ -966,8 +966,9 @@ extension MCPTools {
                   "y_smooth": ["type": "boolean", "description": "Eased Y move (default true), or false for constant-speed linear motion."],
                   "reset": ["type": "boolean", "description": "Back to fitted and centred, with no zoom or position animation."]],
                  required: ["clip_id"]),
-            tool("set_title_style", "Title style", "A title's words and look. Leave out what shouldn't change.",
-                 ["clip_id": str("A title clip's id."), "text": str("The words."), "font": str("A font family installed on this Mac, or \"System\"."),
+            tool("set_title_style", "Title style", "A title's words and look, or several titles' at once (one undo step). Leave out what shouldn't change.",
+                 ["clip_id": str("A title clip's id."), "clip_ids": ["type": "array", "items": ["type": "string"], "description": "Several title clips' ids, to style alike (instead of clip_id)."],
+                  "text": str("The words (each title given gets them)."), "font": str("A font family installed on this Mac, or \"System\"."),
                   "size": num("Points, for a 1080-pixel-tall frame (12...600; default 110)."), "bold": ["type": "boolean"],
                   "color": str("Hex, like #FFFFFF."), "x": num("Its centre across, 0 (left) to 1 (right)."), "y": num("Its centre down, 0 (top) to 1 (bottom)."),
                   "outline": ["type": "boolean", "description": "An outline round the letters, on or off."],
@@ -979,8 +980,7 @@ extension MCPTools {
                   "shadow_blur": num("Softness in points, for a 1080-pixel-tall frame (0...60; default 14; turns the shadow on)."),
                   "shadow_distance": num("How far it falls, in points for a 1080-pixel-tall frame (0...60; default 5; turns the shadow on)."),
                   "shadow_angle": num("Which way it falls, degrees clockwise from straight up: 90 right, 180 down (default 180; turns the shadow on)."),
-                  "tracking": num("Space between letters, as a percentage of the size, on top of the font's kerning (-50...100; 0 is the font's own).")],
-                 required: ["clip_id"]),
+                  "tracking": num("Space between letters, as a percentage of the size, on top of the font's kerning (-50...100; 0 is the font's own).")]),
             tool("freeze_frame", "Freeze frame", "Holds one frame of a video clip: the clip is cut there, the held frame goes in, and what follows on its tracks moves along to make room.",
                  ["clip_id": str("A video clip's id."), "at": num("Timeline time inside the clip (default: its middle)."), "seconds": num("How long to hold (default 2).")],
                  required: ["clip_id"]),
@@ -1388,8 +1388,16 @@ extension MCPTools {
             return json(clipsJSON([c.id], now()))
 
         case "set_title_style":
-            let c = try clipArg(args, p)
-            guard c.kind == .text else { throw MCPToolError("That clip isn't a title.") }
+            // One title (clip_id) or several (clip_ids), restyled as one undo step.
+            let raw = (args["clip_ids"] as? [String]).flatMap { $0.isEmpty ? nil : $0 } ?? (args["clip_id"] as? String).map { [$0] } ?? []
+            guard !raw.isEmpty else { throw MCPToolError("clip_id or clip_ids is needed (see get_project).") }
+            var ids: [UUID] = []
+            for s in raw {
+                guard let id = UUID(uuidString: s), let c = p.clip(id) else { throw MCPToolError("No clip with id \(s). get_project has them.") }
+                guard c.kind == .text else { throw MCPToolError("\(p.name(of: c)) isn't a title.") }
+                guard !p.isLocked(c.trackID) else { throw MCPToolError("\(p.name(of: c)) is on a locked track.") }
+                if !ids.contains(id) { ids.append(id) }
+            }
             var font: String?
             if let f = (args["font"] as? String)?.trimmingCharacters(in: .whitespaces) {
                 if f.lowercased() == "system" || f.isEmpty {
@@ -1419,10 +1427,8 @@ extension MCPTools {
             guard font != nil || color != nil || words != nil || size != nil || bold != nil || x != nil || y != nil || tracking != nil || outlineSet || shadowSet else {
                 throw MCPToolError("Give at least one of text, font, size, bold, color, x, y, tracking, outline…, shadow….")
             }
-            var edits: [MagicEdit] = []
-            if let words { edits.append(.type(c.id, words)) }
-            edits.append(.change(c.id, "Title style") { q in
-                guard let i = q.index(of: c.id) else { return }
+            func restyle(_ q: inout Project, _ id: UUID) {
+                guard let i = q.index(of: id) else { return }
                 if let font { q.clips[i].text.fontName = font }
                 if let color { q.clips[i].text.color = color }
                 if let size { q.clips[i].text.size = size }
@@ -1447,9 +1453,14 @@ extension MCPTools {
                     if let shadowAngle { s.angle = shadowAngle == 180 ? nil : shadowAngle }
                     q.clips[i].text.shadow = s
                 }
-            })
+            }
+            var edits: [MagicEdit] = []
+            for id in ids {
+                if let words { edits.append(.type(id, words)) }
+                edits.append(.change(id, "Title style") { restyle(&$0, id) })
+            }
             try await perform(edits, model, who, draft)
-            return json(clipsJSON([c.id], now()))
+            return json(clipsJSON(ids, now()))
 
         case "freeze_frame":
             let c = try clipArg(args, p)
