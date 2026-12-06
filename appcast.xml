@@ -3,15 +3,14 @@
   <channel>
     <title>Editroom</title>
     <item>
-      <title>Version 1.3.1</title>
-      <pubDate>Sun, 06 Dec 2026 06:17:21 +0000</pubDate>
-      <sparkle:version>32</sparkle:version>
-      <sparkle:shortVersionString>1.3.1</sparkle:shortVersionString>
+      <title>Version 1.3.2</title>
+      <pubDate>Sun, 06 Dec 2026 18:35:38 +0000</pubDate>
+      <sparkle:version>33</sparkle:version>
+      <sparkle:shortVersionString>1.3.2</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-      <link>https://github.com/robbietilton/Editroom/releases/tag/v1.3.1</link>
-      <changes><![CDATA[Color: Better highlight recovery for Apple Log footage, and instant grading.
-Fixes: Removed right-click from title bar.]]></changes>
-      <enclosure url="https://github.com/robbietilton/Editroom/releases/download/v1.3.1/Editroom.dmg" sparkle:edSignature="SxWDa7ZytRtlVCuNy515nhLYB+o65EuqLhmBZHZKrhfvnQysNRdmRF862lmW/ERBaBb1kp7uz5sJulhG4F1cDQ==" length="13858018" type="application/octet-stream"/>
+      <link>https://github.com/robbietilton/Editroom/releases/tag/v1.3.2</link>
+      <changes><![CDATA[Fixes: Improved stability with external drives.]]></changes>
+      <enclosure url="https://github.com/robbietilton/Editroom/releases/download/v1.3.2/Editroom.dmg" sparkle:edSignature="ccT7PumMumAMQgC4GR75CuN49ak1Ar9GDQTXvWGN/efiog4L4EkvlbuL4a4n/IxeC8Y9zqDHQuYWo6r3LvNlDA==" length="13863634" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>
