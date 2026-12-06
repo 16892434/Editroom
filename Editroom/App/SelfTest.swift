@@ -3474,8 +3474,42 @@ enum SelfTest {
                 && longer.flatMap(\.words).count == 7
             p.setCaptionText(blocks[1], to: "we made it")
             let back = CaptionLayout.blocks(p, transcript: heard).last?.text == "we made it" && kept
-            let good = picksSound && phrases && placed && follows && fixed && drawn && removed && trackGoes && afresh && fewer && back
-            log("CAPTIONS \(good ? "OK" : "FAIL") sound=\(picksSound) phrases=\(phrases) \(texts) placed=\(placed) follows=\(follows) \(moved.map { String(format: "%.3f", $0.start) }) fixed=\(fixed) drawn=\(drawn) removed=\(removed) trackGoes=\(trackGoes) afresh=\(afresh) typing=\(fewer)/\(back)")
+            // Add Captions on what's picked. A recording that's the only clip in the cut, picked: captioned. With someone
+            // on camera too, picking everything means the talking and not the song, and picking the song means the song.
+            // Nothing picked and nobody talking is nothing, and a locked track is left alone.
+            var picks = false
+            do {
+                let song = MediaAsset(path: "/tmp/song.m4a", name: "Song", kind: .audio, duration: 60, width: 0, height: 0, fps: 0, hasAudio: true)
+                var q = Project()
+                q.assets = [video, song]
+                let music = Clip(trackID: q.audioTracks[0].id, kind: .audio, assetID: song.id, start: 0, duration: 8)
+                var tv = Clip(trackID: q.videoTracks[0].id, kind: .video, assetID: video.id, start: 8, duration: 3)
+                var ta = Clip(trackID: q.audioTracks[0].id, kind: .audio, assetID: video.id, start: 8, duration: 3)
+                tv.linkID = UUID()
+                ta.linkID = tv.linkID
+                // What Add Captions captions in this cut with these clips picked.
+                func captioned(_ cut: Project, picking: Set<UUID>) -> Set<UUID> {
+                    let m = EditorModel()
+                    m.load(cut, url: nil)
+                    m.selection = picking
+                    let n = m.addCaptions()
+                    let ids = Set(m.project.clips.filter { $0.captioned == true }.map(\.id))
+                    return n == ids.count && (m.project.captions != nil) == (n > 0) ? ids : [UUID()]
+                }
+                q.clips = [music]
+                let alone = captioned(q, picking: [music.id]) == [music.id]
+                let none = captioned(q, picking: []).isEmpty
+                var held = q
+                held.audioTracks[0].locked = true
+                let locked = captioned(held, picking: [music.id]).isEmpty
+                q.clips = [music, tv, ta]
+                let all = captioned(q, picking: [music.id, tv.id, ta.id]) == [ta.id] && captioned(q, picking: []) == [ta.id]
+                let one = captioned(q, picking: [music.id]) == [music.id]
+                picks = alone && none && locked && all && one
+                if !picks { log("CAPTIONS picks alone=\(alone) none=\(none) locked=\(locked) all=\(all) one=\(one)") }
+            }
+            let good = picksSound && phrases && placed && follows && fixed && drawn && removed && trackGoes && afresh && fewer && back && picks
+            log("CAPTIONS \(good ? "OK" : "FAIL") sound=\(picksSound) phrases=\(phrases) \(texts) placed=\(placed) follows=\(follows) \(moved.map { String(format: "%.3f", $0.start) }) fixed=\(fixed) drawn=\(drawn) removed=\(removed) trackGoes=\(trackGoes) afresh=\(afresh) typing=\(fewer)/\(back) picks=\(picks)")
             ok = ok && good
         }
         log(ok ? "SELFTEST OK" : "SELFTEST FAIL")
