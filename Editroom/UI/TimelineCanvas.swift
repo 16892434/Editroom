@@ -1440,6 +1440,7 @@ final class TimelineCanvas: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        defer { regradeLater() }
         let project = model.project
         layout = TimelineLayout(project: project, rowHeight: view.rowHeight)
         let ruler = TimelineLayout.ruler
@@ -2128,6 +2129,45 @@ final class TimelineCanvas: NSView {
     /// Thumbnails with their clip's grade applied, so the timeline shows clips as they'll look.
     private var gradedThumbs: [GradedKey: (source: CGImage, graded: CGImage, used: Int)] = [:]
     private var gradedClock = 0
+    /// Each thumbnail's newest grade, shown while a grade being dragged catches up.
+    private var latestGraded: [ObjectIdentifier: (source: CGImage, graded: CGImage)] = [:]
+    /// Thumbnails whose grade changed, regraded together off the main thread (so a grade being dragged reaches the
+    /// viewer first) and swapped in at once.
+    private var regradeQueue: [ObjectIdentifier: (key: GradedKey, source: CGImage, image: CIImage)] = [:]
+    private var regrading = false
+
+    private func regradeLater() {
+        guard !regrading, !regradeQueue.isEmpty else { return }
+        regrading = true
+        let jobs = Array(regradeQueue.values)
+        regradeQueue.removeAll()
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let done = jobs.compactMap { job in
+                TimelineCompositor.context.createCGImage(job.image, from: CGRect(x: 0, y: 0, width: job.source.width, height: job.source.height),
+                                                         format: .RGBA8, colorSpace: job.source.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!)
+                    .map { (job.key, job.source, $0) }
+            }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    for (key, source, graded) in done { self.store(key, source, graded) }
+                    self.regrading = false
+                    self.needsDisplay = true
+                }
+            }
+        }
+    }
+
+    private func store(_ key: GradedKey, _ source: CGImage, _ graded: CGImage) {
+        // Evict the oldest half instead of wiping the entire cache at once (avoids visible re-grade stalls).
+        if gradedThumbs.count >= 600 {
+            let oldest = gradedThumbs.sorted { $0.value.used < $1.value.used }.prefix(300)
+            for (k, _) in oldest { gradedThumbs[k] = nil }
+        }
+        gradedThumbs[key] = (source, graded, gradedClock)
+        if latestGraded.count >= 600 { latestGraded.removeAll() }
+        latestGraded[ObjectIdentifier(source)] = (source, graded)
+    }
 
     /// A thumbnail as the clip will look: its Color, then Hue/Saturation and Levels, with the same colour tables the
     /// viewer and export use.
@@ -2155,15 +2195,15 @@ final class TimelineCanvas: NSView {
         if let adjust {
             out = out.applyingFilter("CIColorCube", parameters: ["inputCubeDimension": ClipEffects.adjustDimension, "inputCubeData": adjust])
         }
+        // Shown before with another grade: that stays up while the new one is made with the rest, off the main thread.
+        if let stale = latestGraded[ObjectIdentifier(img)], stale.source === img {
+            regradeQueue[ObjectIdentifier(img)] = (key, img, out)
+            return stale.graded
+        }
         guard let result = TimelineCompositor.context.createCGImage(out, from: CGRect(x: 0, y: 0, width: img.width, height: img.height),
                                                                     format: .RGBA8, colorSpace: img.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!)
         else { return img }
-        // Evict the oldest half instead of wiping the entire cache at once (avoids visible re-grade stalls).
-        if gradedThumbs.count >= 600 {
-            let oldest = gradedThumbs.sorted { $0.value.used < $1.value.used }.prefix(300)
-            for (k, _) in oldest { gradedThumbs[k] = nil }
-        }
-        gradedThumbs[key] = (img, result, gradedClock)
+        store(key, img, result)
         return result
     }
 

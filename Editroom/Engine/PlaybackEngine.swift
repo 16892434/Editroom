@@ -224,7 +224,11 @@ final class PlaybackEngine {
             if spareSignature == signature, let s = spare.currentItem {
                 s.videoComposition = built.videoComposition
             }
-            if !isPlaying && shouldRefresh && !scrubActive { refresh(at: time) }
+            if !isPlaying && shouldRefresh && (!scrubActive || releaseScrubOnSeek) {
+                // A tweak (a grade, say): the frame on screen redrawn with it now, until the player's own lands.
+                if redrawShown(at: time) { releaseScrubOnSeek = true }
+                refresh(at: time)
+            }
             return
         }
 
@@ -1119,6 +1123,29 @@ final class PlaybackEngine {
         // The picture belongs here now: a seek still landing somewhere else (the one a pause makes) goes on to here
         // when it lands, and its frame from the old place is kept off the viewer (see `take`).
         targetTime = clamp(t)
+        return true
+    }
+
+    /// Redraws the frame the player last showed, with the current instruction, from its pictures as they came
+    /// from the files. False when they aren't all there (another frame, or a layer added).
+    private func redrawShown(at t: Double) -> Bool {
+        guard let instruction, let last = TimelineCompositor.lastPictures else { return false }
+        let at = clamp(t) + 1e-4
+        // The frame showing at the playhead starts at or before it, less than a frame earlier.
+        guard last.time <= at + 1e-3, at - last.time < 1 / fps else { return false }
+        var pictures: [Int: CIImage] = [:]
+        for (i, layer) in instruction.layers.enumerated() where at >= layer.start && at < layer.end {
+            switch layer.source {
+            case .track, .reversed, .decoded:
+                guard let img = last.pictures[layer.clipID] else { return false }
+                pictures[i] = img
+            default: continue
+            }
+        }
+        guard !pictures.isEmpty else { return false }
+        scrubActive = true
+        scrubNext = (at, pictures, nil)
+        drawScrubFrame()
         return true
     }
 

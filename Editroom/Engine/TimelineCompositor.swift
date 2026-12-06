@@ -42,6 +42,7 @@ struct RenderLayer {
     let inCurve: FadeCurve
     let outCurve: FadeCurve
     let source: Source
+    let clipID: UUID
     /// Baked colour cube for this clip's grade, if it has one.
     let cube: Data?
     /// How the source file's picture is encoded; HDR and Log are converted to Rec.709 first.
@@ -64,6 +65,7 @@ struct RenderLayer {
          scrub: ScrubSource? = nil, fillsCanvas: Bool = false) {
         self.scrub = scrub
         self.fillsCanvas = fillsCanvas
+        clipID = clip.id
         self.cube = cube
         self.color = color
         camera = color.isLog ? SourceColor.Camera(clip.grade) : SourceColor.Camera()
@@ -273,6 +275,8 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
         let t = request.compositionTime.seconds + 1e-4
         // HDR: the frame's values as they are; what they mean (HLG or Rec.709) is said per layer below.
         let raw: [CIImageOption: Any]? = instruction.hdr ? [.colorSpace: NSNull()] : nil
+        var pictures: [UUID: CIImage] = [:]
+        defer { lastLock.lock(); last = (t, pictures); lastLock.unlock() }
         return compose(instruction, at: t, output: request.renderContext.size) { _, layer in
             let buffer: CVPixelBuffer?
             switch layer.source {
@@ -281,8 +285,19 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
             case .decoded(let frames, _, let limit, let clock): buffer = frames.frame(at: clock.source(at: t - 1e-4), limit: limit)
             default: buffer = nil
             }
-            return buffer.map { CIImage(cvPixelBuffer: $0, options: raw) }
+            let image = buffer.map { CIImage(cvPixelBuffer: $0, options: raw) }
+            pictures[layer.clipID] = image
+            return image
         }
+    }
+
+    /// The last frame's pictures, by clip, as they came from the files: a grade changed while paused redraws them
+    /// at once instead of waiting for the frame to be decoded again.
+    private static let lastLock = NSLock()
+    nonisolated(unsafe) private static var last: (time: Double, pictures: [UUID: CIImage])?
+    static var lastPictures: (time: Double, pictures: [UUID: CIImage])? {
+        lastLock.lock(); defer { lastLock.unlock() }
+        return last
     }
 
     /// The frame at timeline time `t`: every layer showing then, bottom first. `picture` gives a video
