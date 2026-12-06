@@ -3,17 +3,15 @@
   <channel>
     <title>Editroom</title>
     <item>
-      <title>Version 1.2.9</title>
-      <pubDate>Sat, 05 Dec 2026 21:17:59 +0000</pubDate>
-      <sparkle:version>30</sparkle:version>
-      <sparkle:shortVersionString>1.2.9</sparkle:shortVersionString>
+      <title>Version 1.3.0</title>
+      <pubDate>Sun, 06 Dec 2026 04:51:58 +0000</pubDate>
+      <sparkle:version>31</sparkle:version>
+      <sparkle:shortVersionString>1.3.0</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-      <link>https://github.com/robbietilton/Editroom/releases/tag/v1.2.9</link>
-      <changes><![CDATA[Titles: letter tracking, and a shadow angle.
-Tracks: name tracks in the timeline.
-Speed: clearer voices on sped-up and slowed-down clips.
-Fixes: a rare crash when an export stalled.]]></changes>
-      <enclosure url="https://github.com/robbietilton/Editroom/releases/download/v1.2.9/Editroom.dmg" sparkle:edSignature="SgHlZS8HSR1w2k/crk/qXJ1wKltYOCNVzS7De6E9RTpDGGScFvwlh3zEDsqzxeqYhljMSRlb6oeOclfhrsUSBA==" length="13767163" type="application/octet-stream"/>
+      <link>https://github.com/robbietilton/Editroom/releases/tag/v1.3.0</link>
+      <changes><![CDATA[Captions: Add Captions handles more cases and explains when there's nothing to caption.
+Fixes: hidden track buttons catching clicks, long export filenames, and selections on locked tracks.]]></changes>
+      <enclosure url="https://github.com/robbietilton/Editroom/releases/download/v1.3.0/Editroom.dmg" sparkle:edSignature="0Kf++6qkJUZWVYXcOdEWi1hcAmV/IMDcaD1CrAl10+1qK6AWoSYVPGVp1IFV1QwTmNDC6iZ45xIvyqcRzgAXDw==" length="13841014" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>
