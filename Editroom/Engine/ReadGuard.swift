@@ -67,12 +67,21 @@ enum BlockingWork {
 
 /// Ends an asset read that stops giving samples, as one does when its file is renamed, moved or replaced
 /// (by Dropbox, say) partway through: without it the read waits forever. Call `tick()` for each sample.
+/// A read that is only slow (a busy external drive) is left alone: ending a read from another thread
+/// while it waits can crash AVFoundation (issue #47), so it happens only once the file is gone or changed.
 final class StallGuard: @unchecked Sendable {
     private let lock = NSLock()
     private var last = Date()
     private var timer: DispatchSourceTimer?
 
     init(_ reader: AVAssetReader, after seconds: Double = 15) {
+        let url = (reader.asset as? AVURLAsset)?.url
+        func stamp() -> [FileAttributeKey: AnyHashable]? {
+            guard let url, let a = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
+            return [.size: a[.size] as? AnyHashable, .modificationDate: a[.modificationDate] as? AnyHashable]
+                .compactMapValues { $0 }
+        }
+        let original = stamp()
         let t = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
         t.schedule(deadline: .now() + 2, repeating: 2)
         t.setEventHandler { [weak self, weak reader] in
@@ -80,7 +89,7 @@ final class StallGuard: @unchecked Sendable {
             self.lock.lock()
             let stalled = Date().timeIntervalSince(self.last) > seconds
             self.lock.unlock()
-            if stalled {
+            if stalled, url != nil, stamp() != original {
                 reader?.cancelReading()
                 self.stop()
             }
