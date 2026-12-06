@@ -166,7 +166,7 @@ enum CompositionBuilder {
                         let limit = Int(max(canvas.width, canvas.height).rounded())
                         let fills = asset.height > 0 && canvas.height > 0 && abs((Double(asset.width) / Double(asset.height)) / Double(canvas.width / canvas.height) - 1) < 0.005
                         layers.append(RenderLayer(clip: clip, source: .reversed(frames, rt.orientation, limit: limit, clock: SourceClock(shown), length: length),
-                                                  cube: GradeBaker.cube(for: clip.grade), color: rt.sourceColor, plan: plan,
+                                                  cube: GradeBaker.cube(for: clip.grade, log: rt.sourceColor.isLog), color: rt.sourceColor, plan: plan,
                                                   scrub: rt.sourceColor.isStandard ? ScrubSource(asset: id, clock: SourceClock(shown), reversedLength: length) : nil,
                                                   fillsCanvas: fills))
                     case .video where clip.assetID.flatMap { media.runtimes[$0] }.map { hdr ? !$0.sourceColor.isHDR : !$0.sourceColor.isStandard } == true:
@@ -181,7 +181,7 @@ enum CompositionBuilder {
                         let asset = project.asset(id)
                         let fills = asset.map { $0.height > 0 && canvas.height > 0 && abs((Double($0.width) / Double($0.height)) / Double(canvas.width / canvas.height) - 1) < 0.005 } ?? false
                         layers.append(RenderLayer(clip: clip, source: .decoded(frames, rt.orientation, limit: limit, clock: SourceClock(shown)),
-                                                  cube: GradeBaker.cube(for: clip.grade), color: rt.sourceColor, plan: plan,
+                                                  cube: GradeBaker.cube(for: clip.grade, log: rt.sourceColor.isLog), color: rt.sourceColor, plan: plan,
                                                   scrub: rt.sourceColor.isStandard ? ScrubSource(asset: id, clock: SourceClock(shown)) : nil,
                                                   fillsCanvas: fills))
                     case .video:
@@ -200,7 +200,7 @@ enum CompositionBuilder {
                         hash(shown, media: media, into: &hasher)
                         let asset = project.asset(id)
                         let fills = asset.map { $0.height > 0 && canvas.height > 0 && abs((Double($0.width) / Double($0.height)) / Double(canvas.width / canvas.height) - 1) < 0.005 } ?? false
-                        layers.append(RenderLayer(clip: clip, source: .track(ct.trackID, rt.orientation), cube: GradeBaker.cube(for: clip.grade), color: rt.sourceColor, plan: plan,
+                        layers.append(RenderLayer(clip: clip, source: .track(ct.trackID, rt.orientation), cube: GradeBaker.cube(for: clip.grade, log: rt.sourceColor.isLog), color: rt.sourceColor, plan: plan,
                                                   scrub: rt.sourceColor.isStandard ? ScrubSource(asset: id, clock: SourceClock(shown)) : nil,
                                                   fillsCanvas: fills))
                     case .image:

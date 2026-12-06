@@ -46,6 +46,8 @@ struct RenderLayer {
     let cube: Data?
     /// How the source file's picture is encoded; HDR and Log are converted to Rec.709 first.
     let color: SourceColor
+    /// A Log clip's Exposure, Temperature and Highlights, applied in its conversion.
+    let camera: SourceColor.Camera
     let transform: ClipTransform?
     /// Added effects that are on (nil when there's none, or it's switched off).
     let mask: ClipMask?
@@ -64,6 +66,7 @@ struct RenderLayer {
         self.fillsCanvas = fillsCanvas
         self.cube = cube
         self.color = color
+        camera = color.isLog ? SourceColor.Camera(clip.grade) : SourceColor.Camera()
         transform = clip.transform.flatMap { $0.isIdentity ? nil : $0 }
         // Titles and sound have no effects.
         let effects = clip.kind == .video || clip.kind == .image || clip.kind == .solid
@@ -332,7 +335,7 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                     image = src.transformed(by: CGAffineTransform(a: s, b: 0, c: 0, d: s, tx: tx, ty: ty))
                 }
                 // After scaling, so a 4K source is converted at the output's size.
-                image = layer.color.toRec709(image)
+                image = layer.color.toRec709(image, camera: layer.camera)
                 // HDR: HDR clips are HLG (PQ arrives as HLG); SDR and Log (Rec.709 by now) go in at standard white.
                 if instruction.hdr { image = image.matchedToWorkingSpace(from: layer.color.isHDR ? hlg : rec709) ?? image }
             case .image(let img):

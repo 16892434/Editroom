@@ -2133,10 +2133,12 @@ final class TimelineCanvas: NSView {
     /// viewer and export use.
     private func graded(_ img: CGImage, _ clip: Clip) -> CGImage {
         let hs = clip.hueSaturation.flatMap { $0.on ? $0 : nil }, lv = clip.levels.flatMap { $0.on ? $0 : nil }
-        let cube = GradeBaker.cube(for: clip.grade)
+        let log = clip.assetID.flatMap { model.media.runtimes[$0] }?.sourceColor.isLog == true
+        let camera = log ? SourceColor.Camera(clip.grade).onRec709 : nil
+        let cube = GradeBaker.cube(for: clip.grade, log: log)
         let adjust = ClipEffects.adjustTable(hueSaturation: hs, levels: lv)
-        guard cube != nil || adjust != nil else { return img }
-        let key = GradedKey(image: ObjectIdentifier(img), grade: cube == nil ? nil : clip.grade, hueSaturation: hs, levels: lv)
+        guard camera != nil || cube != nil || adjust != nil else { return img }
+        let key = GradedKey(image: ObjectIdentifier(img), grade: cube == nil && camera == nil ? nil : clip.grade, hueSaturation: hs, levels: lv)
         gradedClock += 1
         if var hit = gradedThumbs[key], hit.source === img {
             hit.used = gradedClock
@@ -2144,6 +2146,9 @@ final class TimelineCanvas: NSView {
             return hit.graded
         }
         var out = CIImage(cgImage: img)
+        if let camera {
+            out = out.applyingFilter("CIColorCube", parameters: ["inputCubeDimension": 33, "inputCubeData": camera])
+        }
         if let cube {
             out = out.applyingFilter("CIColorCube", parameters: ["inputCubeDimension": GradeCube.dimension, "inputCubeData": cube])
         }

@@ -334,9 +334,12 @@ enum GradeBaker {
 
     private static func plus(_ c: (Double, Double, Double), _ v: Double) -> (Double, Double, Double) { (c.0 + v, c.1 + v, c.2 + v) }
 
-    /// RGBA float data for CIColorCube, or nil when the grade changes nothing.
-    static func cube(for grade: ColorGrade?) -> Data? {
-        guard let grade, !grade.isNeutral, !grade.off else { return nil }
+    /// RGBA float data for CIColorCube, or nil when the grade changes nothing. For Log clips, Exposure and Temperature
+    /// are left out: they're applied in the clip's conversion (SourceColor.Camera).
+    static func cube(for grade: ColorGrade?, log: Bool = false) -> Data? {
+        guard var grade else { return nil }
+        if log { grade.exposure = 0; grade.temperature = 0 }
+        guard !grade.isNeutral, !grade.off else { return nil }
         if let hit = cache[grade] { return hit }
 
         var lookRecipe: GradeRecipe?
