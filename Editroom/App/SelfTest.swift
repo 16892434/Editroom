@@ -567,6 +567,28 @@ enum SelfTest {
                        pass ? "OK" : "FAIL", "\(made)", "\(whole)", "\(inTime)", quieter, speechKept, Date().timeIntervalSince(started), length))
             ok = ok && pass
         }
+        // Add Captions with some picked clips captioned and some not: the menu offers Add, and adds the missing ones;
+        // once all have them it offers Remove.
+        if let video = project.assets.first(where: { $0.kind == .video && $0.hasAudio }) {
+            var p = Project()
+            p.assets = [video]
+            let a1 = p.audioTracks[0].id
+            var one = Clip(trackID: a1, kind: .audio, assetID: video.id, start: 0, duration: 1)
+            var two = Clip(trackID: a1, kind: .audio, assetID: video.id, start: 1, duration: 1)
+            let three = Clip(trackID: a1, kind: .audio, assetID: video.id, start: 2, duration: 1)
+            one.captioned = true; two.captioned = true
+            p.clips = [one, two, three]
+            let m = EditorModel()
+            m.load(p, url: nil)
+            m.selection = [one.id, two.id, three.id]
+            let offersAdd = m.captionsMenuTitle == "Add Captions"
+            m.captionsFromMenu()
+            let filled = m.project.clip(three.id)?.captioned == true && m.project.clip(one.id)?.captioned == true
+            let offersRemove = m.captionsMenuTitle == "Remove Captions"
+            let pass = offersAdd && filled && offersRemove
+            log("CAPTIONS MIXED \(pass ? "OK" : "FAIL") offersAdd=\(offersAdd) filled=\(filled) thenRemove=\(offersRemove)")
+            ok = ok && pass
+        }
         // Locking a track lets go of its picked clips (the inspector can't change them then); a linked clip on another
         // track stays picked, and unlocking doesn't pick anything again.
         do {

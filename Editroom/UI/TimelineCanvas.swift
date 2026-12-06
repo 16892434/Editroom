@@ -1233,11 +1233,8 @@ final class TimelineCanvas: NSView {
             }
             // Captions from what's said in the clip's sound.
             if !model.project.captionTargets(model.selection).isEmpty {
-                if model.hasCaptions(model.selection) {
-                    menu.addItem(ActionItem("Remove Captions") { model.removeCaptions() })
-                } else {
-                    menu.addItem(ActionItem("Add Captions", enabled: Transcripts.available) { model.addCaptions() })
-                }
+                let title = model.captionsMenuTitle
+                menu.addItem(ActionItem(title, enabled: title == "Remove Captions" || Transcripts.available) { model.captionsFromMenu() })
             }
             if h.clip.fadeIn > 0 || h.clip.fadeOut > 0 {
                 menu.addItem(ActionItem("Remove Fades") {
