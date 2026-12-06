@@ -2357,9 +2357,11 @@ final class EditorModel: ObservableObject {
     @discardableResult
     func addCaptions(to ids: Set<UUID>? = nil) -> Int {
         let picked = ids ?? selection
-        // Everything picked (⌘A), or nothing: everyone talking, not the music.
+        // Everything picked (⌘A), or nothing: everyone talking, not the music. With nobody talking in the cut (a song
+        // or a recording on its own, say), picking everything means what was picked.
         let everything = picked.isEmpty || picked.isSuperset(of: Set(project.clips.map(\.id)))
-        let targets = project.unlocked(everything ? project.defaultCaptionTargets : project.captionTargets(picked))
+        let talking = project.defaultCaptionTargets
+        let targets = project.unlocked(everything && !talking.isEmpty ? talking : project.captionTargets(picked))
         guard !targets.isEmpty else { return 0 }
         for c in project.clips where targets.contains(c.id) {
             if let id = c.assetID, let url = media.soundURL(id) { Transcripts.shared.make(url, soon: true) }
