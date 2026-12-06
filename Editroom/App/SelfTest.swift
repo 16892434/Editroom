@@ -567,6 +567,25 @@ enum SelfTest {
                        pass ? "OK" : "FAIL", "\(made)", "\(whole)", "\(inTime)", quieter, speechKept, Date().timeIntervalSince(started), length))
             ok = ok && pass
         }
+        // Locking a track lets go of its picked clips (the inspector can't change them then); a linked clip on another
+        // track stays picked, and unlocking doesn't pick anything again.
+        do {
+            var p = Project()
+            let v1 = p.videoTracks[0].id, a1 = p.audioTracks[0].id, link = UUID()
+            let v = Clip(trackID: v1, kind: .video, assetID: UUID(), start: 0, duration: 2, linkID: link)
+            let a = Clip(trackID: a1, kind: .audio, assetID: v.assetID, start: 0, duration: 2, linkID: link)
+            p.clips = [v, a]
+            let m = EditorModel()
+            m.load(p, url: nil)
+            m.selection = [v.id, a.id]
+            m.mutate { $0.updateTrack(v1) { $0.locked = true } }
+            let dropped = m.selection == [a.id]
+            m.undo()
+            let still = m.selection == [a.id]
+            let pass = dropped && still
+            log("LOCK DESELECTS \(pass ? "OK" : "FAIL") dropped=\(dropped) unlockKeeps=\(still)")
+            ok = ok && pass
+        }
         // Levels' midtones, as Photoshop's middle value: 2 lifts a mid grey (x^(1/2)), black and white stay; the middle
         // line sits where the input that comes out mid-grey is, and dragging it there gives the value back; projects
         // from before it read as 1.

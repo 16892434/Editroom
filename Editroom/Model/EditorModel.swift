@@ -51,7 +51,18 @@ struct SavedDocument: Codable {
 @MainActor
 final class EditorModel: ObservableObject {
     @Published private(set) var project = Project() {
-        didSet { lastEdit = Date() }
+        didSet {
+            lastEdit = Date()
+            // A track locked (by its lock, undo or an AI app): its clips are let go of, so nothing on it can be changed
+            // from the inspector either. Clips on locked tracks can't be picked in the first place.
+            if !selection.isEmpty, project.videoTracks != oldValue.videoTracks || project.audioTracks != oldValue.audioTracks {
+                let locked = Set((project.videoTracks + project.audioTracks).filter(\.locked).map(\.id))
+                if !locked.isEmpty {
+                    let keep = selection.filter { id in project.clip(id).map { !locked.contains($0.trackID) } ?? true }
+                    if keep != selection { selection = keep }
+                }
+            }
+        }
     }
     @Published var selection: Set<UUID> = [] {
         didSet {
